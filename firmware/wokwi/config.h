@@ -22,7 +22,7 @@
 #define RQ_WIFI_PASS        ""
 #define RQ_WIFI_CHANNEL     6                      // Wokwi-GUEST is on channel 6 (faster connect)
 // Ground station. The live site, or your PC on the same network: "http://192.168.1.20:8000"
-#define RQ_SERVER           "https://resqbox.onrender.com"
+#define RQ_SERVER           "https://resqbox-yt5s.onrender.com"
 // Simulation room to show the crash in: open RQ_SERVER + "/?room=" RQ_ROOM in a browser.
 #define RQ_ROOM             "wokwi"
 
