@@ -15,7 +15,14 @@
       "id": "imu1",
       "top": -175,
       "left": 175,
-      "attrs": {}
+      "attrs": {
+        "accelX": "0",
+        "accelY": "0",
+        "accelZ": "1",
+        "rotationX": "0",
+        "rotationY": "0",
+        "rotationZ": "0"
+      }
     },
     {
       "type": "board-ssd1306",
