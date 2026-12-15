@@ -356,7 +356,7 @@ The ground station checks every packet from the box exactly as on the other path
 4. Press the green ▶ button. The Serial Monitor shows `[mqtt] ground station reachable` (up to a minute if the free server was asleep), and the OLED shows the GPS position and speed.
 5. Make a crash (bench thresholds, so the sliders are enough). Click the **MPU6050** and set **accelX to −2 g** (impact). Within 5 seconds click the **GPS sim** chip and drag **speed to 0** (sudden stop). Two checks agree: **CRASH**.
 6. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait.
-7. The alert goes out. Within a few seconds the crashed car appears on the map with an ambulance on its way, and the box turns **green: "HELP IS COMING, ETA x min"**. Press **CANCEL** to re-arm it.
+7. The alert goes out. Within a few seconds **your car (★) crashes on the map** at the box's GPS position, with an ambulance on its way, and the box turns **green: "HELP IS COMING, ETA x min"**. Press **CANCEL** to re-arm it.
 
 Other things to try: **hold SOS for 3 s** (manual alert); tilt for a **rollover** (accelZ 0, accelY 1 for 2 s) together with an impact; a **pothole** (accelX −2 g for a moment, no speed drop) is not a crash. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
 
