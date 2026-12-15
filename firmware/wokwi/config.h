@@ -55,8 +55,8 @@
 // these are taken by the radio or the built-in OLED: move them to free pins from its pinout.
 #define PIN_I2C_SDA         21       // MPU6050 + SSD1306 OLED share the bus
 #define PIN_I2C_SCL         22
-#define PIN_GPS_RX          34       // ESP32 RX  <- GPS TX (input-only pin is fine)
-#define PIN_GPS_TX          12       // ESP32 TX  -> GPS RX (not used for now)
+#define PIN_GPS_RX          16       // ESP32 RX2 <- GPS TX
+#define PIN_GPS_TX          17       // ESP32 TX2 -> GPS RX (not used for now)
 #define PIN_BUZZER          2
 #define PIN_LED_RED         32
 #define PIN_LED_AMBER       33
