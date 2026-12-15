@@ -1,0 +1,119 @@
+{
+  "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "note": "HMAC-SHA256 truncated to 8 bytes; all integers big-endian; lat/lon * 1e7 rounded",
+  "vectors": [
+    {
+      "name": "alert_basic",
+      "type": "FlashAlert",
+      "fields": {
+        "device_id": 2965741569,
+        "msg_id": 4660,
+        "time": 1797300000,
+        "lat": 11.2612,
+        "lon": 78.3221,
+        "flags": 5,
+        "seq": 0,
+        "retry": 0
+      },
+      "hex": "01b0c5a00112346b209f2006b652a02eaf01080500006c48ed0f71e3afa4"
+    },
+    {
+      "name": "alert_retry_southwest",
+      "type": "FlashAlert",
+      "fields": {
+        "device_id": 1,
+        "msg_id": 65535,
+        "time": 1797300123,
+        "lat": -33.8688197,
+        "lon": -151.2092955,
+        "flags": 11,
+        "seq": 7,
+        "retry": 7
+      },
+      "hex": "0100000001ffff6b209f9bebd0073ba5df4ae50b0707c1f2cd9be207f102"
+    },
+    {
+      "name": "alert_sos",
+      "type": "FlashAlert",
+      "fields": {
+        "device_id": 3735928559,
+        "msg_id": 1,
+        "time": 0,
+        "lat": 0.0,
+        "lon": 0.0,
+        "flags": 16,
+        "seq": 0,
+        "retry": 0
+      },
+      "hex": "01deadbeef0001000000000000000000000000100000b7130a12b601c2ef"
+    },
+    {
+      "name": "report_car",
+      "type": "FullReport",
+      "fields": {
+        "device_id": 2965741569,
+        "msg_id": 4660,
+        "time": 1797300001,
+        "peak_g": 9.18,
+        "speed_before_kmh": 60.0,
+        "tilt_deg": 4,
+        "vehicle_type": 2,
+        "occupants": 2,
+        "hazardous_cargo": false,
+        "battery_pct": 99,
+        "min_speed_after_kmh": 0,
+        "detect_ms": 980,
+        "seq": 0,
+        "retry": 0
+      },
+      "hex": "02b0c5a00112346b209f210396025804020200630003d40000da8478b9bef392c8"
+    },
+    {
+      "name": "report_truck_hazmat",
+      "type": "FullReport",
+      "fields": {
+        "device_id": 2965741570,
+        "msg_id": 42,
+        "time": 1797300002,
+        "peak_g": 14.5,
+        "speed_before_kmh": 72.3,
+        "tilt_deg": 170,
+        "vehicle_type": 4,
+        "occupants": 1,
+        "hazardous_cargo": true,
+        "battery_pct": 41,
+        "min_speed_after_kmh": 2,
+        "detect_ms": 1570,
+        "seq": 3,
+        "retry": 3
+      },
+      "hex": "02b0c5a002002a6b209f2205aa02d3aa0401012902062203039821ec49dd180e6f"
+    },
+    {
+      "name": "ack_dispatched",
+      "type": "Ack",
+      "fields": {
+        "device_id": 2965741569,
+        "msg_id": 4660,
+        "time": 1797300040,
+        "status": 2,
+        "eta_min": 15,
+        "responder_id": 0
+      },
+      "hex": "03b0c5a00112346b209f48020f000000003292c1d2f09a662a"
+    },
+    {
+      "name": "ack_volunteer",
+      "type": "Ack",
+      "fields": {
+        "device_id": 1442840833,
+        "msg_id": 4660,
+        "time": 1797300030,
+        "status": 3,
+        "eta_min": 0,
+        "responder_id": 2965741569
+      },
+      "hex": "035600010112346b209f3e0300b0c5a001bb70ea4c9b236256"
+    }
+  ]
+}

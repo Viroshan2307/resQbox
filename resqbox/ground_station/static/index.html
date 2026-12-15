@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>resQbox Ground Station</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">res<b>Q</b>box</span> Ground Station</div>
+  <div class="sim-badge" title="The satellite path in this prototype is a software simulator">SATELLITE LINK: SIMULATED</div>
+  <div class="controls">
+    <label>Sat loss
+      <select id="loss"><option value="0">0%</option><option value="0.1">10%</option><option value="0.3">30%</option><option value="0.5">50%</option></select>
+    </label>
+    <button id="block" class="toggle">Block satellite</button>
+    <span id="satstats" class="muted"></span>
+    <span id="lorastats" class="muted"></span>
+  </div>
+  <div id="conn" class="conn off">offline</div>
+</header>
+<main>
+  <section id="mapwrap"><div id="map"></div>
+    <div class="legend">
+      <span><i class="dot crash"></i>crash</span><span><i class="dot vol"></i>volunteer vehicle</span>
+      <span><i class="dot amb"></i>ambulance / 108 base (mock)</span>
+    </div>
+  </section>
+  <aside>
+    <div id="banner"></div>
+    <h2>Alerts</h2>
+    <div id="alerts"><p class="muted">No alerts yet. Waiting for satellite, gateway or relay traffic.</p></div>
+    <div id="detail"></div>
+    <h2>Rejected packets</h2>
+    <div id="rejected"><p class="muted">None.</p></div>
+  </aside>
+</main>
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/dashboard.js"></script>
+</body>
+</html>
