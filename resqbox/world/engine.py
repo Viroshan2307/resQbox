@@ -1,0 +1,736 @@
+"""The simulation engine: one deterministic step function driving vehicles, crashes,
+the LoRa channel, the satellite link, store-and-forward and ambulances, with the
+real ground-station logic (GroundStation.ingest) in the loop.
+
+Two clocks:
+  * protocol time (cancel window, retries, satellite delay) runs in REAL seconds;
+  * movement on the map is sped up by `speedup` so a 15-minute ambulance drive
+    takes about a minute on screen. All ETAs are given in real-world minutes.
+"""
+from __future__ import annotations
+
+import heapq
+import itertools
+import json
+import random
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import config
+from ..detection import CrashDetector
+from ..geo import bearing_deg, compass, distance_km
+from ..ground_station import dispatch
+from ..ground_station.core import GroundStation
+from ..ground_station.store import Store
+from ..lora_air import time_on_air
+from ..protocol import (Ack, AckStatus, CrashFlags, FlashAlert, FullReport, IntegrityError, PacketType,
+                        VehicleType, decode, demo_key, flag_names, peek_header)
+from ..satsim import SatChannel
+from ..sensors import frontal_crash, pothole, rollover, two_wheeler_fall
+from . import region
+from .roads import DeadZone, Pos, RoadNetwork, Route, zone_along
+
+CELL_LATENCY_S = 1.0          # alert over mobile data when there IS coverage
+UPLOAD_LATENCY_S = 1.0        # store-and-forward upload once a vehicle reaches coverage
+CONFIRM_REPEAT_S = 5.0        # carriers rebroadcast the station's confirmation this often...
+CONFIRM_REPEAT_FOR_S = 120.0  # ...for this long
+POPUP_TIMEOUT_S = 60.0
+MAX_RETRIES = 60
+AMBULANCE_KMH = 40.0          # average on a hill road (assumption), used for ETA and movement
+SCENE_MIN = 10.0              # on-scene time before leaving for hospital (assumption)
+
+# "Without resQbox" baseline, minutes. ASSUMPTIONS, shown on screen; replace with local data.
+BASELINE_DISCOVERY_MIN = 15.0  # until a passer-by finds a crash on a quiet hill road
+BASELINE_DRIVE_KMH = 40.0      # that passer-by drives to the nearest mobile signal
+BASELINE_CALL_MIN = 3.0        # getting through to 108 and explaining the location
+
+CRASH_TYPES = {
+    "impact": "Impact (frontal collision)",
+    "rollover": "Rollover",
+    "sudden_stop": "Sudden stop (hits a barrier)",
+    "two_wheeler_fall": "Two-wheeler fall",
+    "manual_sos": "Manual SOS button",
+    "pothole": "Pothole (not a crash: detector test)",
+}
+VEHICLE_TYPE = {"car": VehicleType.CAR, "bus": VehicleType.BUS, "truck": VehicleType.TRUCK,
+                "two_wheeler": VehicleType.TWO_WHEELER}
+ROADS_CACHE = Path(__file__).parent / "roads_cache.json"
+
+
+@dataclass
+class Vehicle:
+    id: int
+    name: str
+    kind: str
+    pos: Pos
+    direction: int
+    speed_kmh: float
+    is_user: bool = False
+    state: str = "driving"          # driving | crashed | responding | on_scene
+    path: list = field(default_factory=list)       # remaining (route, s_from, s_to) when responding
+    carry: dict = field(default_factory=dict)      # (dev, msg) -> [raw packets] for store and forward
+    uploaded: set = field(default_factory=set)
+    confirmations: dict = field(default_factory=dict)   # (dev, msg) -> (ack raw, until_t, next_t)
+    lat: float = 0.0
+    lon: float = 0.0
+    heading: float = 0.0
+    in_network: bool = True
+
+
+@dataclass
+class Session:
+    """One crash, as seen by the crashed vehicle's black box."""
+    id: int
+    vehicle_id: int
+    device: int
+    crash_type: str
+    t_crash: float
+    lat: float
+    lon: float
+    pos: Pos
+    in_network: bool
+    flags: int = 0
+    peak_g: float = 0.0
+    tilt: float = 0.0
+    speed_before: float = 0.0
+    detect_ms: int = 0
+    state: str = "countdown"        # not_detected | countdown | cancelled | sending | confirmed | gave_up
+    window_end: float = 0.0
+    msg_id: int = 0
+    retries: int = 0
+    next_tx: float = 0.0
+    t_sent: float | None = None
+    t_station: float | None = None
+    t_confirmed: float | None = None
+    confirmed_via: str | None = None
+    eta_min: int | None = None
+    volunteers: list = field(default_factory=list)
+    log: list = field(default_factory=list)
+    alert_id: int | None = None
+    baseline: dict = field(default_factory=dict)
+
+
+@dataclass
+class Popup:
+    vehicle_id: int
+    session_id: int
+    distance_km: float
+    bearing: float
+    created: float
+    state: str = "pending"          # pending | accepted | declined | standby | no_answer
+
+
+@dataclass
+class Ambulance:
+    id: int
+    base: str
+    session_id: int
+    segs: list                      # path to the scene
+    hospital: str
+    hospital_segs: list
+    total_km: float
+    hospital_km: float
+    state: str = "to_scene"         # to_scene | on_scene | to_hospital | at_hospital
+    done_km: float = 0.0
+    scene_until: float = 0.0
+    lat: float = 0.0
+    lon: float = 0.0
+    t_dispatch: float = 0.0
+
+
+class World:
+    def __init__(self, profile: str = "demo", seed: int | None = None, clock=time.time,
+                 routes: dict[str, list] | None = None, use_cache: bool = True):
+        self.profile = profile
+        self.timers = config.TIMERS[profile]
+        self.rng = random.Random(seed)
+        self.clock = clock
+        self.speedup = 15.0
+        self.lora_range_km = 5.0
+        self.lora_sf = 9
+        self.lora_loss = 0.02
+        self.sat = SatChannel(loss=0.1, delay_min=3.0, delay_max=8.0, rng=random.Random(seed))
+        self.sat_stats = {"up_sent": 0, "up_lost": 0, "down_sent": 0, "down_lost": 0, "waited_for_pass": 0}
+        self.road_source = "approximate (offline)"
+        pts = routes
+        if pts is None and use_cache and ROADS_CACHE.exists():
+            try:
+                pts = {k: [tuple(p) for p in v] for k, v in json.loads(ROADS_CACHE.read_text()).items()}
+                self.road_source = "OpenStreetMap via OSRM (cached)"
+            except (ValueError, OSError):
+                pts = None
+        self._build(pts or region.fallback_routes())
+        self.reset()
+
+    # ------------------------------------------------------------ setup
+    def _build(self, pts: dict[str, list]):
+        self.net = RoadNetwork([Route(rid, region.ROUTE_WAYPOINTS[rid][0], [tuple(p) for p in pts[rid]])
+                                for rid in region.ROUTE_WAYPOINTS])
+        self.zones = [zone_along(self.net.routes[rid], name, f0, f1) for name, rid, f0, f1 in region.DEAD_ZONES]
+        self.bases = [(n, self.net.locate(*p)) for n, p in region.AMBULANCE_BASES]
+        self.hospitals = [(n, self.net.locate(*p), trauma) for n, p, trauma in region.HOSPITALS]
+
+    def set_roads(self, pts: dict[str, list], source: str, persist: bool = True):
+        if any(s.state in ("countdown", "sending") for s in self.sessions.values()):
+            raise RuntimeError("cannot change roads while a crash is in progress")
+        self._build(pts)
+        self.road_source = source
+        if persist:
+            try:
+                ROADS_CACHE.write_text(json.dumps(pts))
+            except OSError:
+                pass
+        self.reset()
+
+    def reset(self):
+        self.t = self.clock()
+        self.events: list = []
+        self._seq = itertools.count()
+        self.gs = GroundStation(Store(), self.timers, send_downlink=self._downlink, clock=lambda: self.t, seed=False)
+        self.gs.ambulance_planner = self._plan_ambulance
+        self.vehicles: dict[int, Vehicle] = {}
+        for vid, name, kind, rid, frac, d, spd, user in region.VEHICLES:
+            self.add_vehicle(vid, name, kind, Pos(rid, self.net.routes[rid].length * frac), d, spd, user)
+        self.sessions: dict[int, Session] = {}
+        self.popups: dict[tuple[int, int], Popup] = {}
+        self.ambulances: dict[int, Ambulance] = {}
+        self.busy_bases: set[str] = set()
+        self._sid = itertools.count(1)
+        self._aid = itertools.count(1)
+        self._next_extra = 0x56000200
+        self.feed: list[tuple[float, str, str]] = []    # (t, kind, text) world event feed
+        self.sat_stats = {k: 0 for k in self.sat_stats}
+        self._last_gs_tick = self.t
+        self._update_vehicle_geo()
+
+    def add_vehicle(self, vid, name, kind, pos, direction=1, speed=35, is_user=False) -> Vehicle:
+        v = Vehicle(vid, name, kind, pos, direction, speed, is_user)
+        self.vehicles[vid] = v
+        self.gs.register_device(vid, name, kind)
+        lat, lon = self.net.latlon(pos)
+        self.gs.register_volunteer(vid, name, kind, lat, lon)
+        return v
+
+    def add_random_vehicle(self) -> Vehicle:
+        rid = self.rng.choice(list(self.net.routes))
+        kind, label = self.rng.choice([("car", "Car"), ("truck", "Lorry"), ("bus", "Private bus"),
+                                       ("two_wheeler", "Two-wheeler")])
+        vid = self._next_extra
+        self._next_extra += 1
+        v = self.add_vehicle(vid, f"{label} TN-28-X-{vid & 0xFFF:04d}", kind,
+                             Pos(rid, self.net.routes[rid].length * self.rng.uniform(0.05, 0.95)),
+                             self.rng.choice((-1, 1)), self.rng.uniform(25, 45))
+        self._update_vehicle_geo()
+        self._feed("info", f"{v.name} joined the road")
+        return v
+
+    def remove_vehicle(self, vid: int):
+        v = self.vehicles.get(vid)
+        if not v or v.is_user or v.state == "crashed":
+            raise ValueError("cannot remove this vehicle")
+        del self.vehicles[vid]
+        for k in [k for k in self.popups if k[0] == vid]:
+            del self.popups[k]
+
+    # ------------------------------------------------------------ helpers
+    def _feed(self, kind, text):
+        self.feed.append((self.t, kind, text))
+        del self.feed[:-200]
+
+    def _at(self, delay, kind, **data):
+        heapq.heappush(self.events, (self.t + delay, next(self._seq), kind, data))
+
+    def in_network(self, lat, lon) -> bool:
+        return not any(z.contains(lat, lon) for z in self.zones)
+
+    def _update_vehicle_geo(self):
+        for v in self.vehicles.values():
+            r = self.net.routes[v.pos.route]
+            v.lat, v.lon = r.point_at(v.pos.s)
+            v.heading = r.heading_at(v.pos.s, v.direction)
+            v.in_network = self.in_network(v.lat, v.lon)
+
+    # ------------------------------------------------------------ main step
+    def step(self, now: float | None = None):
+        now = self.clock() if now is None else now
+        dt = max(0.0, now - self.t)
+        self.t = now
+        self._move(dt)
+        while self.events and self.events[0][0] <= now:
+            _, _, kind, data = heapq.heappop(self.events)
+            getattr(self, f"_ev_{kind}")(**data)
+        self._sessions_tick()
+        self._carriers_tick()
+        self._ambulances_tick(dt)
+        for p in self.popups.values():
+            if p.state == "pending" and now - p.created > POPUP_TIMEOUT_S:
+                p.state = "no_answer"
+        if now - self._last_gs_tick >= 1.0:
+            self._last_gs_tick = now
+            self.gs.tick()
+
+    def _move(self, dt):
+        km = lambda v: v.speed_kmh / 3600 * dt * self.speedup
+        for v in self.vehicles.values():
+            if v.state in ("crashed", "on_scene"):
+                continue
+            if v.state == "responding":
+                left = km(v)
+                while left > 0 and v.path:
+                    rid, s0, s1 = v.path[0]
+                    seg = abs(s1 - s0)
+                    if left >= seg:
+                        left -= seg
+                        v.pos = Pos(rid, s1)
+                        v.path.pop(0)
+                        if v.path:
+                            v.pos = Pos(v.path[0][0], v.path[0][1])
+                    else:
+                        d = 1 if s1 > s0 else -1
+                        v.pos = Pos(rid, s0 + d * left)
+                        v.direction = d
+                        v.path[0] = (rid, v.pos.s, s1)
+                        left = 0
+                if not v.path:
+                    v.state = "on_scene"
+                    self._feed("volunteer", f"{v.name} reached the crash scene")
+                continue
+            r = self.net.routes[v.pos.route]
+            s = v.pos.s + v.direction * km(v)
+            if s >= r.length or s <= 0:
+                v.direction *= -1
+                s = min(max(s, 0.0), r.length)
+            v.pos = Pos(v.pos.route, s)
+        self._update_vehicle_geo()
+        for v in self.vehicles.values():
+            if v.state != "crashed":
+                was = getattr(v, "_was_online", None)
+                if v.is_user and was is not None and was != v.in_network:
+                    self._feed("network", ("Your car left the no-network zone: mobile signal back"
+                                           if v.in_network else "Your car entered a NO-NETWORK zone: "
+                                           "resQbox black box active (LoRa + satellite standby)"))
+                v._was_online = v.in_network
+                if v.in_network:
+                    self.gs.db.x("UPDATE volunteers SET lat=?, lon=?, last_seen=? WHERE id=?", v.lat, v.lon, self.t, v.id)
+
+    # ------------------------------------------------------------ crash
+    def crash(self, vehicle_id: int, crash_type: str) -> Session:
+        v = self.vehicles.get(vehicle_id)
+        if v is None:
+            raise ValueError("unknown vehicle")
+        if v.state == "crashed":
+            raise ValueError("this vehicle has already crashed")
+        if crash_type not in CRASH_TYPES:
+            raise ValueError("unknown crash type")
+        sid = next(self._sid)
+        s = Session(sid, v.id, v.id, crash_type, self.t, v.lat, v.lon, Pos(v.pos.route, v.pos.s),
+                    in_network=v.in_network, speed_before=v.speed_kmh)
+        s.baseline = self._baseline(s)
+        self.sessions[sid] = s
+        if crash_type == "manual_sos":
+            s.flags = int(CrashFlags.MANUAL_SOS)
+            self._blog(s, "SOS button held for 3 s: manual alert")
+        else:
+            make = {"impact": lambda: frontal_crash(seed=sid, speed=v.speed_kmh, peak_g=9.0),
+                    "sudden_stop": lambda: frontal_crash(seed=sid, speed=v.speed_kmh, peak_g=5.0),
+                    "rollover": lambda: rollover(seed=sid, speed=v.speed_kmh),
+                    "two_wheeler_fall": lambda: two_wheeler_fall(seed=sid, speed=v.speed_kmh),
+                    "pothole": lambda: pothole(seed=sid, speed=v.speed_kmh)}[crash_type]
+            tr = make()
+            from ..sensors import replay
+            det = CrashDetector()
+            evt = replay(tr, det)
+            if evt is None:
+                s.state = "not_detected"
+                self._blog(s, f"Sensors: max {det.max_g:.1f} g, tilt {det.tilt_deg:.0f}°. "
+                              f"Detector says NOT a crash; nothing sent, vehicle drives on.")
+                self._feed("info", f"{v.name}: {CRASH_TYPES[crash_type]} not flagged as a crash")
+                return s
+            # report rollover seen up to the end of the trace as well
+            flags = evt.flags
+            for smp in tr.imu:
+                if smp.t > evt.t:
+                    det.update(smp)
+            if det.last_rollover_t is not None:
+                flags |= CrashFlags.ROLLOVER
+            s.flags, s.peak_g, s.tilt, s.detect_ms = int(flags), evt.peak_g, max(evt.tilt_deg, det.tilt_deg), evt.detect_ms
+            self._blog(s, f"CRASH DETECTED: {', '.join(flag_names(flags))}; peak {evt.peak_g} g, "
+                          f"tilt {s.tilt:.0f}°, {evt.detect_ms} ms after impact")
+        v.state, v.speed_kmh = "crashed", 0.0
+        s.state = "countdown"
+        s.window_end = self.t + self.timers.cancel_window_s
+        self._blog(s, f"Buzzer on, red LED flashing: {self.timers.cancel_window_s:.0f} s to cancel")
+        net = "mobile signal available" if s.in_network else "NO mobile signal here: LoRa + satellite"
+        self._feed("crash", f"CRASH: {v.name} ({CRASH_TYPES[crash_type]}), {net}")
+        return s
+
+    def cancel(self, sid: int):
+        s = self.sessions[sid]
+        if s.state != "countdown":
+            raise ValueError("too late to cancel")
+        s.state = "cancelled"
+        self._blog(s, "Driver pressed CANCEL: event logged on the box, nothing sent")
+        v = self.vehicles.get(s.vehicle_id)
+        if v:
+            v.state, v.speed_kmh = "driving", 30.0
+        self._feed("info", f"{self.vehicles[s.vehicle_id].name}: alert cancelled by the driver")
+
+    def send_now(self, sid: int):
+        s = self.sessions[sid]
+        if s.state != "countdown":
+            raise ValueError("not in the cancel window")
+        self._blog(s, "Driver pressed SEND NOW")
+        self._start_sending(s)
+
+    def _blog(self, s: Session, text: str):
+        s.log.append((self.t, text))
+
+    def _sessions_tick(self):
+        for s in self.sessions.values():
+            if s.state == "countdown" and self.t >= s.window_end:
+                self._blog(s, "Cancel window expired, nobody pressed Cancel")
+                self._start_sending(s)
+            elif s.state == "sending" and self.t >= s.next_tx:
+                if s.retries >= MAX_RETRIES:
+                    s.state = "gave_up"
+                    self._blog(s, "Battery floor reached: retries stopped, LoRa beacon only")
+                    continue
+                s.retries += 1
+                self._transmit(s)
+
+    def _start_sending(self, s: Session):
+        s.state = "sending"
+        s.msg_id = (int(self.t * 10) + s.id) & 0xFFFF
+        s.t_sent = self.t
+        self._transmit(s)
+
+    def _packets(self, s: Session) -> tuple[bytes, bytes]:
+        key = demo_key(s.device)
+        ts = int(s.t_sent)
+        v = self.vehicles.get(s.vehicle_id)
+        a = FlashAlert(s.device, s.msg_id, ts, s.lat, s.lon, CrashFlags(s.flags), s.retries & 0xFF, min(s.retries, 255))
+        r = FullReport(s.device, s.msg_id, ts, s.peak_g, s.speed_before, int(s.tilt),
+                       VEHICLE_TYPE.get(v.kind if v else "car", VehicleType.UNKNOWN), 2 if not v or v.kind != "bus" else 30,
+                       False, max(15, 100 - s.retries), 0, s.detect_ms, s.retries & 0xFF, min(s.retries, 255))
+        return a.encode(key), r.encode(key)
+
+    def _transmit(self, s: Session):
+        alert, report = self._packets(s)
+        s.next_tx = self.t + self.timers.retry_s
+        heard = self._lora_broadcast(s.lat, s.lon, [alert, report], exclude=s.vehicle_id)
+        if s.in_network:
+            for raw in (alert, report):
+                self._at(CELL_LATENCY_S, "station_rx", raw=raw, path="mobile network")
+            via = "mobile network"
+        else:
+            via = "satellite"
+            for raw in (alert, report):
+                self.sat_stats["up_sent"] += 1
+                wait = self.sat.wait_for_pass(self.t)
+                d = self.sat.transmit(len(raw), self.t)
+                if d is None:
+                    self.sat_stats["up_lost"] += 1
+                else:
+                    if wait > 0:
+                        self.sat_stats["waited_for_pass"] += 1
+                    self._at(d, "station_rx", raw=raw, path="satellite")
+            wait = self.sat.wait_for_pass(self.t)
+            if self.sat.blocked:
+                via = "satellite (BLOCKED)"
+            elif wait > 0:
+                via = f"satellite (queued, next pass in {wait:.0f} s)"
+        tag = "Alert sent" if s.retries == 0 else f"Resend #{s.retries}"
+        self._blog(s, f"{tag}: LoRa heard by {heard} vehicle(s) within {self.lora_range_km:g} km; {via}")
+
+    # ------------------------------------------------------------ LoRa
+    def _lora_broadcast(self, lat, lon, packets: list[bytes], exclude: int | None = None) -> int:
+        n = 0
+        for v in self.vehicles.values():
+            if v.id == exclude:
+                continue
+            if distance_km(lat, lon, v.lat, v.lon) > self.lora_range_km:
+                continue
+            if self.rng.random() < self.lora_loss:
+                continue
+            n += 1
+            for raw in packets:
+                self._at(time_on_air(len(raw), self.lora_sf), "lora_rx", vid=v.id, raw=raw)
+        return n
+
+    def _ev_lora_rx(self, vid: int, raw: bytes):
+        v = self.vehicles.get(vid)
+        if v is None:
+            return
+        ptype, dev, msg, _ = peek_header(raw)
+        if ptype in (PacketType.ALERT, PacketType.REPORT):
+            if v.state == "crashed":
+                return
+            lst = v.carry.setdefault((dev, msg), [])
+            if not any(peek_header(p)[0] == ptype for p in lst):
+                lst.append(raw)
+            if ptype is PacketType.ALERT:
+                s = self._session_by(dev, msg)
+                if s and (vid, s.id) not in self.popups and v.kind != "ambulance":
+                    a = decode(raw, None)
+                    p = Popup(vid, s.id, round(distance_km(v.lat, v.lon, a.lat, a.lon), 2),
+                              bearing_deg(v.lat, v.lon, a.lat, a.lon), self.t)
+                    if any(q.session_id == s.id and q.state == "accepted" for q in self.popups.values()):
+                        p.state = "standby"
+                    self.popups[(vid, s.id)] = p
+        elif ptype is PacketType.ACK:
+            k = decode(raw, None)
+            s = self._session_by(dev, msg)
+            if s and s.vehicle_id == vid:       # the crashed box hearing something about itself
+                self._box_ack(s, raw, via="LoRa")
+            elif k.status == AckStatus.VOLUNTEER_ACCEPTED:
+                s2 = self._session_by(k.responder_id, msg)
+                if v.state != "crashed":
+                    # every equipped vehicle that hears an Accept carries it too, so the
+                    # station learns a volunteer is coming even if that volunteer stays in the dead zone
+                    lst = v.carry.setdefault((k.responder_id, msg), [])
+                    if raw not in lst:
+                        lst.append(raw)
+                if s2 and s2.vehicle_id == vid:
+                    if dev not in s2.volunteers:
+                        s2.volunteers.append(dev)
+                        name = self.vehicles[dev].name if dev in self.vehicles else f"{dev:08X}"
+                        self._blog(s2, f"AMBER LED: volunteer {name} accepted over LoRa, help is coming")
+                else:
+                    p = self.popups.get((vid, s2.id)) if s2 else None
+                    if p and p.state == "pending":
+                        p.state = "standby"
+
+    def _session_by(self, dev, msg) -> Session | None:
+        for s in self.sessions.values():
+            if s.device == dev and s.msg_id == msg and s.state in ("sending", "confirmed", "gave_up"):
+                return s
+        return None
+
+    def answer_popup(self, vid: int, sid: int, accept: bool):
+        p = self.popups.get((vid, sid))
+        if p is None or p.state not in ("pending", "standby"):
+            raise ValueError("no open request for this vehicle")
+        v, s = self.vehicles[vid], self.sessions[sid]
+        if not accept:
+            p.state = "declined"
+            self._feed("volunteer", f"{v.name} declined")
+            return
+        p.state = "accepted"
+        ack = Ack(vid, s.msg_id, int(self.t), AckStatus.VOLUNTEER_ACCEPTED, 0, responder_id=s.device).encode(demo_key(vid))
+        v.carry.setdefault((s.device, s.msg_id), []).append(ack)
+        self._lora_broadcast(v.lat, v.lon, [ack], exclude=vid)
+        km, segs = self.net.path(v.pos, s.pos)
+        v.state, v.path = "responding", segs
+        v.speed_kmh = max(v.speed_kmh, 35.0)
+        self._feed("volunteer", f"{v.name} ACCEPTED: driving {km:.1f} km to the crash")
+
+    # ------------------------------------------------------------ store and forward
+    def _carriers_tick(self):
+        for v in self.vehicles.values():
+            if v.in_network and v.state != "crashed":
+                for key, packets in v.carry.items():
+                    for raw in sorted(packets, key=lambda p: p[0]):
+                        if raw not in v.uploaded:
+                            v.uploaded.add(raw)
+                            self._at(UPLOAD_LATENCY_S, "station_rx", raw=raw, path=f"relay:{v.name}", carrier=v.id)
+            for key, (raw, until, nxt) in list(v.confirmations.items()):
+                if self.t > until:
+                    del v.confirmations[key]
+                elif self.t >= nxt:
+                    v.confirmations[key] = (raw, until, self.t + CONFIRM_REPEAT_S)
+                    self._lora_broadcast(v.lat, v.lon, [raw], exclude=v.id)
+
+    # ------------------------------------------------------------ ground station
+    def _ev_station_rx(self, raw: bytes, path: str, carrier: int | None = None):
+        res = self.gs.ingest(raw, path)
+        ptype, dev, msg, _ = peek_header(raw)
+        s = self._session_by(dev, msg) if ptype is not PacketType.ACK else None
+        if s and res.get("ok") and ptype is PacketType.ALERT:
+            if s.t_station is None:
+                s.t_station = self.t
+                s.alert_id = res.get("alert_id")
+                self._feed("station", f"Ground station received the alert via {path.split(':')[0]} "
+                                      f"{self.t - s.t_crash:.0f} s after the crash")
+        if carrier is not None and res.get("ack_hex"):
+            v = self.vehicles.get(carrier)
+            if v is not None:
+                ack = bytes.fromhex(res["ack_hex"])
+                _, d2, m2, _ = peek_header(ack)
+                if (d2, m2) not in v.confirmations:
+                    v.confirmations[(d2, m2)] = (ack, self.t + CONFIRM_REPEAT_FOR_S, self.t)
+                    self._feed("relay", f"{v.name} got the station's confirmation and broadcasts it over LoRa")
+
+    def _downlink(self, raw: bytes):
+        _, dev, msg, _ = peek_header(raw)
+        s = self._session_by(dev, msg)
+        if s is None:
+            return
+        if s.in_network:
+            self._at(CELL_LATENCY_S, "box_rx", sid=s.id, raw=raw, via="mobile network")
+            return
+        self.sat_stats["down_sent"] += 1
+        d = self.sat.transmit(len(raw), self.t)
+        if d is None:
+            self.sat_stats["down_lost"] += 1
+        else:
+            self._at(d, "box_rx", sid=s.id, raw=raw, via="satellite")
+
+    def _ev_box_rx(self, sid: int, raw: bytes, via: str):
+        self._box_ack(self.sessions[sid], raw, via)
+
+    def _box_ack(self, s: Session, raw: bytes, via: str):
+        try:
+            ack = decode(raw, demo_key(s.device))
+        except IntegrityError:
+            return     # not signed with our key (e.g. a volunteer's Accept): handled elsewhere
+        if ack.status != AckStatus.DISPATCHED or s.state != "sending":
+            return
+        s.state, s.t_confirmed, s.eta_min = "confirmed", self.t, ack.eta_min
+        s.confirmed_via = "satellite" if via == "satellite" else (
+            "mobile network" if via == "mobile network" else "LoRa relay (carried by a volunteer)")
+        self._blog(s, f"GREEN LED + tone: station confirmed via {s.confirmed_via}. "
+                      f"Ambulance dispatched, ETA {ack.eta_min} min. Resending stopped.")
+        self._feed("confirm", f"{self.vehicles[s.vehicle_id].name} got the station's confirmation "
+                              f"({s.confirmed_via}), {self.t - s.t_crash:.0f} s after the crash")
+
+    # ------------------------------------------------------------ ambulances
+    def _plan_ambulance(self, alert: dict) -> dict:
+        crash = self.net.locate(alert["lat"], alert["lon"])
+        free = [(n, p) for n, p in self.bases if n not in self.busy_bases] or self.bases
+        base, bpos = min(free, key=lambda b: self.net.path(b[1], crash)[0])
+        km, segs = self.net.path(bpos, crash)
+        sev = alert.get("severity")
+        cands = [h for h in self.hospitals if h[2]] if sev == "high" else self.hospitals
+        hosp, hpos, _ = min(cands, key=lambda h: self.net.path(crash, h[1])[0])
+        hkm, hsegs = self.net.path(crash, hpos)
+        s = self._session_by(alert["device_id"], alert["msg_id"])
+        amb = Ambulance(next(self._aid), base, s.id if s else 0, segs, hosp, hsegs, km, hkm, t_dispatch=self.t)
+        amb.lat, amb.lon = self.net.latlon(bpos)
+        self.ambulances[amb.id] = amb
+        self.busy_bases.add(base)
+        eta = max(1, round(km / AMBULANCE_KMH * 60))
+        self._feed("ambulance", f"Ambulance dispatched (mock) from {base}: {km:.1f} km, ETA {eta} min, "
+                                f"then to {hosp}")
+        return {"base": base, "road_km": round(km, 1), "eta_min": eta, "hospital": hosp}
+
+    def _ambulances_tick(self, dt):
+        for a in self.ambulances.values():
+            step = AMBULANCE_KMH / 3600 * dt * self.speedup
+            if a.state == "to_scene":
+                a.done_km = min(a.total_km, a.done_km + step)
+                a.lat, a.lon = self._along(a.segs, a.done_km)
+                if a.done_km >= a.total_km:
+                    a.state, a.scene_until = "on_scene", self.t + SCENE_MIN * 60 / self.speedup
+                    a.done_km = 0.0
+                    self._feed("ambulance", f"Ambulance {a.id} on scene")
+            elif a.state == "on_scene" and self.t >= a.scene_until:
+                a.state = "to_hospital"
+            elif a.state == "to_hospital":
+                a.done_km = min(a.hospital_km, a.done_km + step)
+                a.lat, a.lon = self._along(a.hospital_segs, a.done_km)
+                if a.done_km >= a.hospital_km:
+                    a.state = "at_hospital"
+                    self.busy_bases.discard(a.base)
+                    self._feed("ambulance", f"Ambulance {a.id} reached {a.hospital}")
+
+    def _along(self, segs, km):
+        for rid, s0, s1 in segs:
+            seg = abs(s1 - s0)
+            if km <= seg:
+                return self.net.routes[rid].point_at(s0 + (1 if s1 >= s0 else -1) * km)
+            km -= seg
+        rid, _, s1 = segs[-1]
+        return self.net.routes[rid].point_at(s1)
+
+    # ------------------------------------------------------------ minutes saved
+    def _baseline(self, s: Session) -> dict:
+        """Without resQbox: someone has to find the crash, drive to a signal and call."""
+        to_signal = 0.0
+        if not s.in_network:
+            r = self.net.routes[s.pos.route]
+            best = None
+            for d in (-1, 1):
+                k = s.pos.s
+                while 0 <= k <= r.length:
+                    if self.in_network(*r.point_at(k)):
+                        dist = abs(k - s.pos.s)
+                        best = dist if best is None else min(best, dist)
+                        break
+                    k += d * 0.2
+            to_signal = best if best is not None else 10.0
+        drive_min = to_signal / BASELINE_DRIVE_KMH * 60
+        return {"discovery_min": BASELINE_DISCOVERY_MIN, "to_signal_km": round(to_signal, 1),
+                "drive_min": round(drive_min, 1), "call_min": BASELINE_CALL_MIN,
+                "total_min": round(BASELINE_DISCOVERY_MIN + drive_min + BASELINE_CALL_MIN, 1)}
+
+    def outcome(self, s: Session) -> dict:
+        amb = next((a for a in self.ambulances.values() if a.session_id == s.id), None)
+        resq_alert_min = (s.t_station - s.t_crash) / 60 if s.t_station else None
+        out = {"baseline": s.baseline, "resq_alert_min": round(resq_alert_min, 2) if resq_alert_min is not None else None}
+        if resq_alert_min is not None:
+            out["minutes_saved"] = round(s.baseline["total_min"] - resq_alert_min, 1)
+        if amb:
+            amb_min = amb.total_km / AMBULANCE_KMH * 60
+            hosp_min = amb.hospital_km / AMBULANCE_KMH * 60
+            rest = amb_min + SCENE_MIN + hosp_min
+            out["golden_hour"] = {
+                "ambulance_min": round(amb_min, 1), "scene_min": SCENE_MIN, "to_hospital_min": round(hosp_min, 1),
+                "with_resqbox_min": round((resq_alert_min or 0) + rest, 1),
+                "without_min": round(s.baseline["total_min"] + rest, 1), "hospital": amb.hospital}
+        return out
+
+    # ------------------------------------------------------------ snapshot
+    def static_snapshot(self) -> dict:
+        return {
+            "region": region.REGION_NAME, "center": region.CENTER, "road_source": self.road_source,
+            "routes": [{"id": r.id, "name": r.name, "points": r.points} for r in self.net.routes.values()],
+            "waypoints": {k: v[1] for k, v in region.ROUTE_WAYPOINTS.items()},
+            "zones": [{"name": z.name, "polygon": z.polygon} for z in self.zones],
+            "bases": [{"name": n, "lat": self.net.latlon(p)[0], "lon": self.net.latlon(p)[1]} for n, p in self.bases],
+            "hospitals": [{"name": n, "lat": self.net.latlon(p)[0], "lon": self.net.latlon(p)[1], "trauma": t}
+                          for n, p, t in self.hospitals],
+            "crash_types": CRASH_TYPES,
+            "assumptions": {"discovery_min": BASELINE_DISCOVERY_MIN, "drive_kmh": BASELINE_DRIVE_KMH,
+                            "call_min": BASELINE_CALL_MIN, "ambulance_kmh": AMBULANCE_KMH, "scene_min": SCENE_MIN},
+        }
+
+    def snapshot(self) -> dict:
+        user = next((v for v in self.vehicles.values() if v.is_user), None)
+        wait = self.sat.wait_for_pass(self.t)
+        return {
+            "t": self.t, "speedup": self.speedup,
+            "user_in_network": user.in_network if user else True,
+            "vehicles": [{"id": v.id, "name": v.name, "kind": v.kind, "lat": v.lat, "lon": v.lon,
+                          "heading": v.heading, "state": v.state, "in_network": v.in_network, "is_user": v.is_user,
+                          "speed": v.speed_kmh, "carrying": len(v.carry), "relaying": len(v.confirmations)}
+                         for v in self.vehicles.values()],
+            "sessions": [{**{k: getattr(s, k) for k in (
+                "id", "vehicle_id", "crash_type", "t_crash", "lat", "lon", "in_network", "peak_g", "tilt", "state",
+                "window_end", "msg_id", "retries", "t_sent", "t_station", "t_confirmed", "confirmed_via", "eta_min",
+                "alert_id")},
+                          "vehicle": self.vehicles[s.vehicle_id].name if s.vehicle_id in self.vehicles else "?",
+                          "flags": flag_names(s.flags), "volunteers": [self.vehicles[x].name for x in s.volunteers
+                                                                       if x in self.vehicles],
+                          "log": s.log[-14:], "outcome": self.outcome(s),
+                          "remaining": max(0.0, s.window_end - self.t) if s.state == "countdown" else 0}
+                         for s in self.sessions.values()],
+            "popups": [{"vehicle_id": p.vehicle_id, "session_id": p.session_id, "state": p.state,
+                        "vehicle": self.vehicles[p.vehicle_id].name if p.vehicle_id in self.vehicles else "?",
+                        "crash_vehicle": self.vehicles[self.sessions[p.session_id].vehicle_id].name,
+                        "distance_km": p.distance_km, "bearing": round(p.bearing), "compass": compass(p.bearing),
+                        "flags": flag_names(self.sessions[p.session_id].flags)}
+                       for p in self.popups.values() if p.vehicle_id in self.vehicles],
+            "ambulances": [{"id": a.id, "base": a.base, "hospital": a.hospital, "state": a.state, "lat": a.lat,
+                            "lon": a.lon, "session_id": a.session_id,
+                            "eta_min": round(max(0.0, a.total_km - a.done_km) / AMBULANCE_KMH * 60, 1)
+                            if a.state == "to_scene" else None,
+                            "path": self.net.polyline(a.segs if a.state == "to_scene" else a.hospital_segs, 0.2)}
+                           for a in self.ambulances.values()],
+            "sat": {"loss": self.sat.loss, "blocked": self.sat.blocked, "satellites": self.sat.satellites,
+                    "in_view": (not self.sat.blocked) and wait == 0, "next_pass_s": round(wait),
+                    "pass_window_s": self.sat.pass_window_s, "period_s": round(self.sat.pass_period()),
+                    "delay": [self.sat.delay_min, self.sat.delay_max], "stats": self.sat_stats},
+            "lora": {"range_km": self.lora_range_km, "sf": self.lora_sf},
+            "feed": self.feed[-40:],
+        }

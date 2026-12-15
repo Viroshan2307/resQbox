@@ -28,7 +28,7 @@ MAX_AGE_S = 24 * 3600       # store-and-forward copies older than a day are reje
 class GroundStation:
     def __init__(self, store: Store, timers: config.Timers,
                  send_downlink: Callable[[bytes], None] | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, seed: bool = True):
         self.db = store
         self.timers = timers
         self.send_downlink = send_downlink or (lambda raw: None)
@@ -37,7 +37,11 @@ class GroundStation:
         self.keys: dict[int, bytes] = {}
         self.pending_reports: dict[tuple[int, int], dict] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
-        self._seed()
+        # Optional hook (used by the interactive world): plan the ambulance for an alert.
+        # Called as planner(alert_dict) -> {"base", "road_km", "eta_min", "hospital"?}.
+        self.ambulance_planner: Callable[[dict], dict] | None = None
+        if seed:
+            self._seed()
 
     # ---------------------------------------------------------------- setup
     def _seed(self):
@@ -47,6 +51,11 @@ class GroundStation:
             self.db.x("INSERT OR IGNORE INTO volunteers(id,name,kind,lat,lon,last_seen) VALUES (?,?,?,?,?,NULL)",
                       vid, name, kind, lat, lon)
             self.keys[vid] = demo_key(vid)
+
+    def register_volunteer(self, vid: int, name: str, kind: str, lat: float, lon: float, key: bytes | None = None):
+        self.db.x("INSERT OR REPLACE INTO volunteers(id,name,kind,lat,lon,last_seen) VALUES (?,?,?,?,?,NULL)",
+                  vid, name, kind, lat, lon)
+        self.keys[vid] = key or demo_key(vid)
 
     def register_device(self, dev: int, label: str, vehicle: str, key: bytes | None = None):
         self.db.x("INSERT OR REPLACE INTO devices(id,label,vehicle) VALUES (?,?,?)", dev, label, vehicle)
@@ -143,14 +152,21 @@ class GroundStation:
     def _dispatch(self, aid: int, report: dict | None):
         alert = self.db.alert(aid)
         alert["flags"] = json.loads(alert["flags"])
-        base, road_km, eta = dispatch.nearest_ambulance(alert["lat"], alert["lon"])
         sev = dispatch.severity(report, alert["flags"])
+        alert.update(severity=sev)
+        hospital = None
+        if self.ambulance_planner:
+            plan = self.ambulance_planner(alert)
+            base, road_km, eta, hospital = plan["base"], plan["road_km"], plan["eta_min"], plan.get("hospital")
+        else:
+            base, road_km, eta = dispatch.nearest_ambulance(alert["lat"], alert["lon"])
         now = self.clock()
         self.db.update_alert(aid, eta_min=eta, ambulance_base=base, severity=sev, dispatched_at=now)
         alert.update(severity=sev)
         for svc in ("112", "108", "1033"):
             self.mock_handoff(aid, svc, dispatch.handoff_payload(svc, alert, report, eta, base))
-        self.db.event(aid, "dispatch", f"Ambulance dispatched (mock) from {base}, {road_km} km by road, ETA {eta} min")
+        self.db.event(aid, "dispatch", f"Ambulance dispatched (mock) from {base}, {road_km} km by road, ETA {eta} min"
+                                       + (f"; receiving hospital: {hospital}" if hospital else ""))
         self._confirm(self.db.alert(aid))
         # Notify the nearest volunteer straight away; escalation handles the rest.
         self._notify_next_volunteer(aid)

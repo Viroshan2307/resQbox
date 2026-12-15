@@ -35,14 +35,33 @@ class SatChannel:
     max_bytes: int = config.SAT_MAX_BYTES
     blocked: bool = False          # no sky view: everything is lost
     rng: random.Random = field(default_factory=random.Random, repr=False)
+    # Constellation model (low-orbit IoT satellites pass overhead now and then).
+    # satellites = 0 means continuous coverage. Otherwise a satellite is in view for
+    # pass_window_s out of every orbit_gap_s / satellites seconds; a message sent
+    # between passes waits in the modem for the next one. Demo-scaled numbers.
+    satellites: int = 0
+    pass_window_s: float = 40.0
+    orbit_gap_s: float = 240.0
 
-    def transmit(self, nbytes: int) -> float | None:
+    def pass_period(self) -> float:
+        return self.orbit_gap_s / self.satellites if self.satellites > 0 else 0.0
+
+    def wait_for_pass(self, now: float) -> float:
+        """Seconds until a satellite is in view (0 if one is in view now)."""
+        period = self.pass_period()
+        if period <= self.pass_window_s:
+            return 0.0
+        phase = now % period
+        return 0.0 if phase < self.pass_window_s else period - phase
+
+    def transmit(self, nbytes: int, now: float | None = None) -> float | None:
         """Return the delivery delay in seconds, or None if the message is lost."""
         if self.blocked or nbytes > self.max_bytes:
             return None
         if self.rng.random() < self.loss:
             return None
-        return self.rng.uniform(self.delay_min, self.delay_max)
+        wait = self.wait_for_pass(now) if now is not None else 0.0
+        return wait + self.rng.uniform(self.delay_min, self.delay_max)
 
 
 @dataclass

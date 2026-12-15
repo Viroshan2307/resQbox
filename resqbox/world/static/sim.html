@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>resQbox: interactive simulation</title>
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/world/sim.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">res<b>Q</b>box</span> No-Network Crash Alert</div>
+  <div class="sim-badge" title="Satellite link, LoRa channel, sensors and 112/108/1033 hand-off are simulated">SIMULATION</div>
+  <div class="muted" id="region"></div>
+  <div class="spacer"></div>
+  <label class="muted">Map speed
+    <select id="speed"><option value="5">5x</option><option value="15" selected>15x</option><option value="30">30x</option><option value="60">60x</option></select>
+  </label>
+  <button id="addveh" title="Add another resQbox-equipped vehicle">+ Vehicle</button>
+  <button id="results" title="One-page results summary for the README and deck">Results</button>
+  <button id="reset" title="Clear all crashes and start again">Reset</button>
+  <div id="conn" class="conn off">offline</div>
+</header>
+<main>
+  <section id="mapwrap">
+    <div id="map"></div>
+    <div id="netbanner"></div>
+    <div id="popups"></div>
+    <div class="legend">
+      <span><i class="sw zone"></i>no mobile network</span>
+      <span><i class="sw lora"></i>LoRa reach 5 km</span>
+      <span>🏥 hospital (mock)</span><span>✚ 108 base (mock)</span>
+      <span class="muted" id="roadsrc"></span>
+    </div>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>Simulate a crash</h2>
+      <div class="row wrap">
+        <select id="cveh"></select>
+        <select id="ctype"></select>
+        <button id="crashbtn" class="danger">Simulate crash</button>
+      </div>
+      <p class="muted small">Pick any vehicle to run several crashes at once. The crash is checked by the real detection code first.</p>
+    </div>
+    <div class="card">
+      <h2>Satellite link <span class="tag">simulated</span></h2>
+      <div class="row wrap">
+        <label>Loss <input type="range" id="loss" min="0" max="90" step="10" value="10"> <b id="lossv">10%</b></label>
+        <label>Satellites
+          <select id="sats"><option value="0">continuous coverage</option><option value="8">8 (pass every 30 s)</option>
+          <option value="4">4 (every 60 s)</option><option value="2">2 (every 120 s)</option><option value="1">1 (every 240 s)</option></select>
+        </label>
+        <button id="block">Block sky</button>
+      </div>
+      <div id="sky" class="sky"></div>
+    </div>
+    <div id="boxes"></div>
+    <div id="station"></div>
+    <div class="card"><h2>Live feed</h2><ul id="feed" class="feed"></ul></div>
+  </aside>
+</main>
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script src="/static/world/sim.js"></script>
+</body>
+</html>

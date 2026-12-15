@@ -16,6 +16,49 @@ against the Python one).
 > 112 / 108 / 1033 hand-off (a mock endpoint that logs a JSON payload). No real
 > control room is contacted.
 
+## Interactive simulation (v0.3): the one to show judges
+
+```powershell
+python -m pip install -r requirements.txt
+python -m resqbox.sim --open
+```
+
+This opens a live map of the Kolli Hills ghat road at http://127.0.0.1:8000:
+
+- **Red areas are no-network zones.** Your car (★, orange) drives up the ghat; when it
+  enters a red area a banner says the resQbox black box is active. Buses, vans, lorries,
+  cabs and a two-wheeler drive around with their own resQbox units.
+- **Simulate crash:** pick any vehicle and a crash type (impact, rollover, sudden stop,
+  two-wheeler fall, manual SOS, or a pothole that should NOT count). The crash runs
+  through the real detection code first. Several crashes can run at once.
+- **Black box display:** red flashing LED, buzzer, 15 s countdown with **CANCEL (I'm OK)**
+  and **SEND NOW**. Nobody presses anything for 15 s and it sends by itself.
+- **LoRa, 5 km:** the dashed blue circle. Every equipped vehicle inside it gets a driver
+  screen with distance, direction arrow, **Accept** and **Decline** (you press them).
+  The first Accept tells the others to stand by and turns the box LED amber.
+- **Store and forward:** every vehicle that heard the alert (✉ badge) carries a copy and
+  uploads it the moment it drives out of the red area; the station's signed
+  confirmation is then broadcast back over LoRa.
+- **Satellite (simulated):** loss slider, number of satellites (fewer satellites = longer
+  gaps between passes; messages wait in the modem), and Block sky.
+- **Ground station:** checks the signature, merges duplicate copies, hands off to 112 /
+  108 / 1033 (mock, payloads viewable), sends the nearest free ambulance (animated on the
+  map with a live ETA), picks a trauma-capable hospital for high-severity crashes, and
+  flags a human dispatcher if no volunteer is known to be coming.
+- **Minutes saved and golden hour:** per crash, the alert time compared with a
+  "without resQbox" baseline (someone finds the crash, drives to a signal, calls 108).
+  The baseline numbers are assumptions and are shown on screen.
+- **Results** opens a one-page Markdown summary for the README and deck; **Reset** clears everything.
+
+Movement on the map is sped up (Map speed, default 15x) so an ambulance drive takes
+about a minute; ETAs and golden-hour figures are in real-world minutes. The cancel
+window, retries and satellite delays run in real seconds.
+
+**Roads:** when the browser has internet, it asks the public OSRM router for the real
+OpenStreetMap road between the waypoints and caches it (`resqbox/world/roads_cache.json`).
+Offline, an approximate zig-zag path is used and the map says so. Ambulance bases and
+hospitals are mock positions. The older dashboard is still at http://127.0.0.1:8000/classic.
+
 ## Quick start
 
 ```bash
@@ -63,6 +106,7 @@ On the dashboard you can change satellite loss or block the satellite live, and 
 | `resqbox/lora_air.py` | Simulated LoRa channel: range-limited broadcast, real time-on-air (Semtech formula), random loss. |
 | `resqbox/satsim.py` | Simulated two-way satellite link: delay, loss, payload limit, blocked switch, live control. |
 | `resqbox/ground_station/` | Server, SQLite store, dispatch logic, escalation timers, dashboard. |
+| `resqbox/world/` | Interactive simulation: roads, no-network zones, moving vehicles, crashes, LoRa, satellite passes, ambulances, results export. |
 | `firmware/include/resqbox_protocol.h` | The same packet format in C for the ESP32 (HMAC via mbedTLS there, OpenSSL in the test). |
 | `firmware/test/` | C test against vectors generated from Python. |
 | `scripts/` | Test vectors, detection report, loss experiment, fake-alert sender, trace export. |
@@ -95,7 +139,7 @@ arriving at the scene) or when any gateway in range has it.
 ## Tests
 
 ```bash
-pytest -q                     # 82 tests: protocol, tamper rejection, detection, links, ground station, API
+pytest -q                     # 98 tests: protocol, tamper rejection, detection, links, ground station, API
 make -C firmware/test         # C encoder vs Python vectors, byte for byte (gcc + OpenSSL headers)
 python scripts/detection_report.py
 python scripts/loss_experiment.py --runs 1000
@@ -188,7 +232,7 @@ ground-station satellite terminal 9100, LoRa channel 9200 / control 9201.
 
 ## Credits
 
-FastAPI and Uvicorn, Starlette, Pydantic, HTTPX, SQLite, Leaflet 1.9.4 (BSD-2, vendored in
+OSRM (Open Source Routing Machine, public demo server, for real road geometry), FastAPI and Uvicorn, Starlette, Pydantic, HTTPX, SQLite, Leaflet 1.9.4 (BSD-2, vendored in
 `resqbox/ground_station/static/vendor/leaflet`), OpenStreetMap map tiles and data
 (© OpenStreetMap contributors, ODbL), OpenSSL (C test only), pytest. LoRa time-on-air
 formula from Semtech AN1200.13. Demo location: Kolli Hills ghat road, Tamil Nadu;
