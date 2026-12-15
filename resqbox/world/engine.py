@@ -785,7 +785,8 @@ class World:
                 del s.tx_log[:-12]
                 if s.t_station is None:
                     s.t_station, s.alert_id = self.t, res.get("alert_id")
-                    self._feed("station", f"Ground station received the alert from {HW_DEVICES[dev]} over {via}")
+                    name = self.vehicles[s.vehicle_id].name if s.vehicle_id in self.vehicles else HW_DEVICES[dev]
+                    self._feed("station", f"Ground station received the alert from {name}'s black box over {via}")
                 self._blog(s, ("Alert received" if pkt.retry == 0 else f"Resend #{pkt.retry} received")
                            + f" over {via}; bytes re-broadcast on simulated LoRa")
             elif ptype is PacketType.REPORT:
@@ -799,22 +800,32 @@ class World:
         return res
 
     def _hardware_session(self, a: FlashAlert) -> Session:
+        """The firmware box is fitted in YOUR car (the ★ vehicle): the crash happens to that car,
+        moved to the box's GPS position on the road. If your car has already crashed (or there
+        is none), a separate car stands in for the box. A new crash from the box (after it was
+        re-armed) happens to your car again."""
         dev = a.device_id
         pos = self.net.locate(a.lat, a.lon)
-        v = self.vehicles.get(dev)
+        hw_crashed = {x.vehicle_id for x in self.sessions.values() if x.hardware}
+        v = next((x for x in self.vehicles.values()
+                  if x.is_user and (x.state != "crashed" or x.id in hw_crashed)), None)
         if v is None:
-            v = self.add_vehicle(dev, HW_DEVICES[dev], "car", pos, 1, 0.0)
+            v = self.vehicles.get(dev) or self.add_vehicle(dev, HW_DEVICES[dev], "car", pos, 1, 0.0)
+        label = f"{v.name} (real ESP32 black box)" if v.is_user else HW_DEVICES[dev]
+        self.gs.register_device(dev, label, v.kind)      # the station's alert names your car
+        for p in [k for k in self.popups if k[0] == v.id]:
+            del self.popups[p]
         v.pos, v.state, v.speed_kmh, v.held, v.path = pos, "crashed", 0.0, True, []
         self._update_vehicle_geo()
         sid = next(self._sid)
-        s = Session(sid, dev, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(pos.route, pos.s),
+        s = Session(sid, v.id, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(pos.route, pos.s),
                     in_network=self.in_network(a.lat, a.lon), flags=int(a.flags), msg_id=a.msg_id,
-                    state="sending", t_sent=self.t, hardware=True)
+                    state="sending", t_sent=self.t, hardware=True, speed_before=0.0)
         s.baseline = self._baseline(s)
         self.sessions[sid] = s
-        self._blog(s, f"Real firmware box: {', '.join(flag_names(a.flags))} at {a.lat:.5f}, {a.lon:.5f} "
-                      f"(countdown and retries run on the ESP32)")
-        self._feed("crash", f"CRASH: {HW_DEVICES[dev]} (real ESP32 firmware, sent over Wi-Fi)"
+        self._blog(s, f"Real ESP32 black box (Wokwi): {', '.join(flag_names(a.flags))} at {a.lat:.5f}, {a.lon:.5f}. "
+                      f"Countdown and resends run on the ESP32")
+        self._feed("crash", f"CRASH: {v.name} (real ESP32 firmware in Wokwi)"
                             + ("" if s.in_network else ", inside a NO-network zone"))
         return s
 

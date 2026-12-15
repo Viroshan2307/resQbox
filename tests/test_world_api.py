@@ -98,13 +98,22 @@ def test_firmware_box_uplink_over_wifi():
         s = next(x for x in w["sessions"] if x["hardware"])
         assert s["state"] == "confirmed" and s["confirmed_via"].startswith("Wi-Fi")
         assert s["peak_g"] == 3.2 and set(s["flags"]) >= {"impact", "rollover"}
-        assert any(v["id"] == dev and v["state"] == "crashed" for v in w["vehicles"])
+        assert s["vehicle_id"] == USER and s["vehicle"].startswith("Your car")   # the box is in YOUR car
+        assert any(v["id"] == USER and v["state"] == "crashed" for v in w["vehicles"])
+        assert not any(v["id"] == dev for v in w["vehicles"])
+        st = c.get("/api/state?room=wokwi").json()
+        assert "Your car" in str(st)
         assert w["ambulances"], "an ambulance should be dispatched"
         # a resend (same message id) is merged, still answered with the confirmation
         again = FlashAlert(dev, 0x4242, now, lat, lon, CrashFlags.IMPACT | CrashFlags.ROLLOVER, 1, 1).encode(key)
         r2 = c.post("/api/device/uplink?room=wokwi", json={"hex": again.hex()}).json()
         assert r2["duplicate"] and r2["ack_hex"]
         assert len(c.get("/api/state?room=wokwi").json()["alerts"]) == 1
+        # the box is re-armed and crashes again: still your car, a second session
+        second = FlashAlert(dev, 0x4243, now + 60, lat + 0.01, lon, CrashFlags.MANUAL_SOS).encode(key)
+        assert c.post("/api/device/uplink?room=wokwi", json={"hex": second.hex()}).json()["ok"]
+        hw = [x for x in c.get("/api/world?room=wokwi").json()["world"]["sessions"] if x["hardware"]]
+        assert len(hw) == 2 and {x["vehicle_id"] for x in hw} == {USER}
         # the other rooms never see it
         assert not c.get("/api/world").json()["world"]["sessions"]
 
