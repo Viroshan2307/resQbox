@@ -25,7 +25,9 @@
 #include "resqbox_protocol.h"
 #include "detector.h"
 #include "radio.h"
-#if RQ_USE_WIFI
+#if RQ_USE_WIFI && RQ_WIFI_VIA_MQTT
+#include "radio_mqtt.h"
+#elif RQ_USE_WIFI
 #include "radio_wifi.h"
 #endif
 #if RQ_USE_LORA
@@ -58,7 +60,9 @@ HardwareSerial GPSSerial(2);
 
 RqRadio *radios[2];
 int n_radios = 0;
-#if RQ_USE_WIFI
+#if RQ_USE_WIFI && RQ_WIFI_VIA_MQTT
+RqMqttUplink wifi_radio;
+#elif RQ_USE_WIFI
 RqWifiUplink wifi_radio;
 #endif
 #if RQ_USE_LORA
@@ -406,6 +410,7 @@ void loop() {
     }
 
     leds_and_buzzer(t);
-    if (millis() >= next_draw_ms) { next_draw_ms = millis() + 200; draw(t); }
+    // 4 screen updates a second; none while the radio is in a TLS handshake (see radio.h)
+    if (millis() >= next_draw_ms && !rq_net_busy) { next_draw_ms = millis() + 250; draw(t); }
     delay(1);
 }

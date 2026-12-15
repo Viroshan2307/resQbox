@@ -11,6 +11,11 @@
 
 #define RQ_MAX_FRAME 40
 
+// True while a radio is busy with a slow network exchange (TLS handshake). The sketch skips
+// OLED refreshes meanwhile: in the Wokwi simulator, drawing the screen over I2C costs a lot of
+// simulated CPU, and a handshake that runs too slowly gets dropped by the server.
+static volatile bool rq_net_busy = false;
+
 struct RqFrame {
     uint8_t len;
     uint8_t data[RQ_MAX_FRAME];

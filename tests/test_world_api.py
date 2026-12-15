@@ -127,3 +127,33 @@ def test_firmware_uplink_rejects_forgeries():
         assert c.post("/api/device/uplink?room=test1", json={"hex": "zz"}).status_code == 400
         assert not c.get("/api/world?room=test1").json()["world"]["sessions"]
         assert int(c.get("/api/device/time").text) > 1_700_000_000
+
+
+def test_mqtt_bridge_handles_box_packets():
+    """The MQTT path (used from Wokwi) answers hello with the time, confirms a signed alert,
+    and ignores junk or forged packets without creating rooms."""
+    import asyncio
+    import time
+    from resqbox.protocol import Ack, CrashFlags, FlashAlert, decode, demo_key
+    from resqbox.world.engine import HW_DEVICES, World
+    from resqbox.world.mqtt_bridge import MqttBridge
+
+    rooms = {}
+    def get_world(room):
+        return rooms.setdefault(room, World(seed=1))
+    sent = []
+    loop = asyncio.new_event_loop()
+    b = MqttBridge(get_world, loop, host="127.0.0.1", port=1)
+    b.client.publish = lambda topic, payload: sent.append((topic, payload))
+    dev = next(iter(HW_DEVICES))
+    b._handle("wokwi", "hello")
+    assert sent[-1][0] == "resqbox/v1/wokwi/down" and sent[-1][1].startswith("time ")
+    alert = FlashAlert(dev, 5, int(time.time()), 11.27, 78.29, CrashFlags.IMPACT | CrashFlags.SUDDEN_STOP)
+    b._handle("wokwi", alert.encode(demo_key(dev)).hex())
+    kind, hx = sent[-1][1].split(" ")
+    assert kind == "ack" and isinstance(decode(bytes.fromhex(hx), demo_key(dev)), Ack)
+    n = len(sent)
+    b._handle("junk1", "zz-not-hex")
+    b._handle("junk2", alert.encode(b"k" * 32).hex())
+    assert len(sent) == n and set(rooms) == {"wokwi"}
+    loop.close()

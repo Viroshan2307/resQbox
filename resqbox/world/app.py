@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from .. import config
 from ..geo import distance_km
+from . import mqtt_bridge
 from .engine import CRASH_TYPES, World
 from .results import results_markdown
 
@@ -137,8 +138,19 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
     @asynccontextmanager
     async def lifespan(app):
         task = asyncio.create_task(runner())
+        bridge = None
+        if mqtt_bridge.enabled():
+            try:
+                bridge = mqtt_bridge.MqttBridge(get_world, asyncio.get_running_loop())
+                bridge.start()
+            except Exception as e:      # the simulation works without it
+                print(f"MQTT bridge not started: {e}")
+                bridge = None
+        app.state.mqtt = bridge
         yield
         task.cancel()
+        if bridge:
+            bridge.stop()
 
     app = FastAPI(title="resQbox interactive simulation", lifespan=lifespan)
     app.state.rooms = rooms
@@ -151,7 +163,10 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
 
     @app.get("/healthz")
     def healthz():
-        return {"ok": True, "rooms": len(rooms)}
+        b = getattr(app.state, "mqtt", None)
+        return {"ok": True, "rooms": len(rooms),
+                "mqtt": None if b is None else {"broker": b.host, "connected": b.client.is_connected(),
+                                                 "packets": b.received}}
 
     @app.get("/classic")
     def classic():

@@ -73,6 +73,13 @@ private:
     // HTTP(S) request. Returns the status code (<0 on a connection error).
     int request(const String &path, const String *body, String &reply) {
         String url = String(RQ_SERVER) + path;
+        rq_net_busy = true;
+        int code = request_inner(url, body, reply);
+        rq_net_busy = false;
+        return code;
+    }
+
+    int request_inner(const String &url, const String *body, String &reply) {
         HTTPClient http;
         WiFiClientSecure tls;
         WiFiClient plain;
@@ -86,6 +93,7 @@ private:
         if (!ok) return -1;
         http.setTimeout(30000);
         http.setConnectTimeout(30000);
+        if (url.startsWith("https")) tls.setHandshakeTimeout(60);
         int code;
         if (body) {
             http.addHeader("Content-Type", "application/json");
@@ -94,6 +102,18 @@ private:
             code = http.GET();
         }
         if (code > 0) reply = http.getString();
+        else {
+            // say why the connection failed: DNS, TCP or TLS
+            char tls_err[96] = "";
+            if (url.startsWith("https")) tls.lastError(tls_err, sizeof tls_err);
+            IPAddress ip;
+            String host = url.substring(url.indexOf("//") + 2);
+            host = host.substring(0, host.indexOf('/') < 0 ? host.length() : host.indexOf('/'));
+            bool dns = WiFi.hostByName(host.c_str(), ip) == 1;
+            Serial.printf("[wifi] %s failed: %s | DNS %s -> %s | TLS: %s\n", host.c_str(),
+                          HTTPClient::errorToString(code).c_str(), dns ? "ok" : "FAILED",
+                          dns ? ip.toString().c_str() : "-", tls_err[0] ? tls_err : "no error");
+        }
         http.end();
         return code;
     }
@@ -101,7 +121,7 @@ private:
     // Wake the server (the free hosted plan sleeps) and learn the time.
     void warm_up() {
         set_status("server waking up");
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 30; i++) {          // a cold free server can take a minute or two
             String reply;
             int code = request("/api/device/time", nullptr, reply);
             if (code == 200) {
@@ -111,10 +131,10 @@ private:
                 Serial.printf("[wifi] ground station reachable, time %lu\n", (unsigned long)srv_time);
                 return;
             }
-            Serial.printf("[wifi] server not ready (HTTP %d), retrying\n", code);
-            vTaskDelay(pdMS_TO_TICKS(5000));
+            Serial.printf("[wifi] server not ready (HTTP %d), retrying; server: %s\n", code, RQ_SERVER);
+            set_status(i < 3 ? "server waking up" : "server unreachable");
+            vTaskDelay(pdMS_TO_TICKS(3000));
         }
-        set_status("server unreachable");
     }
 
     void upload(const RqFrame &f) {

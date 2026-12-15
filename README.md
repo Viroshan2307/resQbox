@@ -344,7 +344,7 @@ Before the boards arrive, the **real black box firmware** runs in [Wokwi](https:
 | ESP32 DevKit | ESP32 LoRa 868 MHz board | Same firmware; pins in `config.h` |
 | MPU6050, OLED, buzzer, LEDs, CANCEL / SOS buttons | The same parts | Wokwi has all of them |
 | **GPS sim** custom chip (`gps-sim.chip.c`) | NEO-6M | Wokwi has no GPS part. The chip sends real NMEA at 9600 baud while driving the Kolli Hills ghat road into the no-network section; a slider sets the speed, another drops the fix |
-| **Wi-Fi uplink** to the ground station | LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa. The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the board. The server re-broadcasts the box's exact bytes on the simulated LoRa channel, so nearby vehicles on the map still get the alert |
+| **Wi-Fi uplink** to the ground station, over MQTT (public broker) | LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa. The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the board. MQTT is used because the hosting edge refuses HTTPS from Wokwi's shared gateway (`RQ_WIFI_VIA_MQTT 0` = HTTPS instead). The server re-broadcasts the box's exact bytes on the simulated LoRa channel, so nearby vehicles on the map still get the alert |
 
 The ground station checks every packet from the box exactly as on the other paths: HMAC tag with the box's key, timestamp window, duplicates merged. A forged or altered packet is rejected. The C++ crash detector (`firmware/wokwi/detector.h`) is a line-by-line port of `resqbox/detection.py`, and a test runs all recorded traces through both and checks they agree.
 
@@ -352,8 +352,8 @@ The ground station checks every packet from the box exactly as on the other path
 
 1. Open the live map in its own room: **[resqbox-yt5s.onrender.com/?room=wokwi](https://resqbox-yt5s.onrender.com/?room=wokwi)** (this also wakes the free server).
 2. Download this repository (**Code → Download ZIP**) and unzip it.
-3. Open **[wokwi.com/projects/new/esp32](https://wokwi.com/projects/new/esp32)**. In the file tabs menu (the ▾ next to the tabs) choose **Upload file(s)…** and select **all 11 files** in `firmware/wokwi/`. Replace `sketch.ino` and `diagram.json` when asked.
-4. Press the green ▶ button. The Serial Monitor shows `[wifi] ground station reachable`, and the OLED shows the GPS position and speed.
+3. Open **[wokwi.com/projects/new/esp32](https://wokwi.com/projects/new/esp32)**. In the file tabs menu (the ▾ next to the tabs) choose **Upload file(s)…** and select **all 12 files** in `firmware/wokwi/`. Replace `sketch.ino` and `diagram.json` when asked.
+4. Press the green ▶ button. The Serial Monitor shows `[mqtt] ground station reachable` (up to a minute if the free server was asleep), and the OLED shows the GPS position and speed.
 5. Make a crash (bench thresholds, so the sliders are enough). Click the **MPU6050** and set **accelX to −2 g** (impact). Within 5 seconds click the **GPS sim** chip and drag **speed to 0** (sudden stop). Two checks agree: **CRASH**.
 6. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait.
 7. The alert goes out. Within a few seconds the crashed car appears on the map with an ambulance on its way, and the box turns **green: "HELP IS COMING, ETA x min"**. Press **CANCEL** to re-arm it.

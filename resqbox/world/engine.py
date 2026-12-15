@@ -749,7 +749,7 @@ class World:
                               f"({s.confirmed_via}), {self.t - s.t_crash:.0f} s after the crash")
 
     # ------------------------------------------------------------ real firmware (Wokwi / ESP32)
-    def hardware_uplink(self, raw: bytes) -> dict:
+    def hardware_uplink(self, raw: bytes, via: str = "HTTPS") -> dict:
         """A packet from a black box running the real firmware, posted over Wi-Fi.
 
         The ground station checks it exactly like any other copy (HMAC tag with the box's
@@ -757,7 +757,7 @@ class World:
         the box's car appears at the GPS position in the alert, its bytes are broadcast on
         the simulated LoRa channel (the Wokwi board has no radio; a real box would transmit
         them itself), and the station's signed confirmation goes back in the HTTP reply."""
-        path = "wifi:Wokwi box"
+        path = f"wifi:Wokwi box ({via})"
         try:
             ptype, dev, msg, _ = peek_header(raw)
         except Exception:
@@ -781,13 +781,13 @@ class World:
         if s is not None:
             if ptype is PacketType.ALERT:
                 s.last_alert, s.retries = raw, pkt.retry
-                s.tx_log.append((self.t, pkt.retry, "Wi-Fi", "received by the station"))
+                s.tx_log.append((self.t, pkt.retry, via, "received by the station"))
                 del s.tx_log[:-12]
                 if s.t_station is None:
                     s.t_station, s.alert_id = self.t, res.get("alert_id")
-                    self._feed("station", f"Ground station received the alert from {HW_DEVICES[dev]} over Wi-Fi")
+                    self._feed("station", f"Ground station received the alert from {HW_DEVICES[dev]} over {via}")
                 self._blog(s, ("Alert received" if pkt.retry == 0 else f"Resend #{pkt.retry} received")
-                           + " over Wi-Fi; bytes re-broadcast on simulated LoRa")
+                           + f" over {via}; bytes re-broadcast on simulated LoRa")
             elif ptype is PacketType.REPORT:
                 s.last_report = raw
                 s.peak_g, s.tilt, s.detect_ms = pkt.peak_g, pkt.tilt_deg, pkt.detect_ms
@@ -795,7 +795,7 @@ class World:
             if not s.lora_off and ptype in (PacketType.ALERT, PacketType.REPORT):
                 self._lora_broadcast(s.lat, s.lon, [raw], exclude=s.vehicle_id)
             if res.get("ack_hex") and s.state == "sending":
-                self._box_ack(s, bytes.fromhex(res["ack_hex"]), via="Wi-Fi (reply to the upload)")
+                self._box_ack(s, bytes.fromhex(res["ack_hex"]), via=f"Wi-Fi ({via} reply)")
         return res
 
     def _hardware_session(self, a: FlashAlert) -> Session:
