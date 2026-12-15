@@ -32,6 +32,8 @@ public:
     virtual size_t poll(uint8_t *out) = 0;
     // One-line status for the screen, e.g. "Wi-Fi ok" or "LoRa SF9".
     virtual const char *status() const = 0;
+    // Position for the live map (display only, unsigned). Called often; send it sparingly.
+    virtual void telemetry(double lat, double lon, double kmh) { (void)lat; (void)lon; (void)kmh; }
     // Unix time from the network, 0 if unknown.
     virtual uint32_t network_time() const { return 0; }
 };

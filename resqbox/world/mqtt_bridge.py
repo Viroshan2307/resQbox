@@ -2,7 +2,8 @@
 whose shared internet gateway the hosting edge may refuse).
 
 The box publishes each signed packet, as hex text, to a public MQTT broker:
-    resqbox/v1/<room>/up        payload: "<hex>"   (or "hello" to ask for the time)
+    resqbox/v1/<room>/up        payload: "<hex>"   (or "hello" to ask for the time,
+                                         or "pos <lat> <lon> <km/h>": GPS, moves your car on the map)
 and listens on
     resqbox/v1/<room>/down      payload: "ack <hex>"  (station-signed confirmation)
                                          "time <unix seconds>"
@@ -35,9 +36,11 @@ def enabled() -> bool:
 
 
 class MqttBridge:
-    def __init__(self, get_world, loop: asyncio.AbstractEventLoop, host: str | None = None, port: int | None = None):
+    def __init__(self, get_world, loop: asyncio.AbstractEventLoop, host: str | None = None, port: int | None = None,
+                 rooms: dict | None = None):
         import paho.mqtt.client as mqtt
         self.get_world = get_world
+        self.rooms = rooms if rooms is not None else {}
         self.loop = loop
         self.host = host or os.environ.get("RESQBOX_MQTT_HOST", "broker.hivemq.com")
         self.port = int(port or os.environ.get("RESQBOX_MQTT_PORT", 1883))
@@ -73,6 +76,16 @@ class MqttBridge:
         if text == "hello":
             self.client.publish(down, f"time {int(time.time())}")
             return
+        if text.startswith("pos "):
+            # unsigned display data: only moves a car in a room someone already has open
+            world = self.rooms.get(room)
+            try:
+                lat, lon, kmh = (float(x) for x in text.split()[1:4])
+            except ValueError:
+                return
+            if world is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
+                world.hardware_position(lat, lon, kmh)
+            return
         if not HEX_RE.fullmatch(text) or len(text) % 2:
             return
         raw = bytes.fromhex(text)
@@ -83,6 +96,7 @@ class MqttBridge:
             world = self.get_world(room)
         except Exception:
             return
+        world.hw_push = lambda ack, down=down: self.client.publish(down, f"ack {ack.hex()}")
         res = world.hardware_uplink(raw, via="MQTT")
         if res.get("ack_hex"):
             self.client.publish(down, f"ack {res['ack_hex']}")

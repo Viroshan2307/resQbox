@@ -141,7 +141,7 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
         bridge = None
         if mqtt_bridge.enabled():
             try:
-                bridge = mqtt_bridge.MqttBridge(get_world, asyncio.get_running_loop())
+                bridge = mqtt_bridge.MqttBridge(get_world, asyncio.get_running_loop(), rooms=rooms)
                 bridge.start()
             except Exception as e:      # the simulation works without it
                 print(f"MQTT bridge not started: {e}")

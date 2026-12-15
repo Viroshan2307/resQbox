@@ -409,6 +409,10 @@ void loop() {
         while ((n = radios[i]->poll(buf)) > 0) on_packet(buf, n);
     }
 
+    // while driving, tell the map where the car is (display only; crash packets carry their own signed position)
+    if (state == ARMED && have_fix && t - last_fix_at < 3)
+        for (int i = 0; i < n_radios; i++) radios[i]->telemetry(lat, lon, speed_kmh);
+
     leds_and_buzzer(t);
     // 4 screen updates a second; none while the radio is in a TLS handshake (see radio.h)
     if (millis() >= next_draw_ms && !rq_net_busy) { next_draw_ms = millis() + 250; draw(t); }
