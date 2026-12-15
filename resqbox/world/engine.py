@@ -45,6 +45,13 @@ BASELINE_DISCOVERY_MIN = 15.0  # until a passer-by finds a crash on a quiet hill
 BASELINE_DRIVE_KMH = 40.0      # that passer-by drives to the nearest mobile signal
 BASELINE_CALL_MIN = 3.0        # getting through to 108 and explaining the location
 
+# Typical ground-level vehicle-to-vehicle LoRa range (868 MHz, small antennas). Ballparks,
+# not guarantees: real range depends on antennas, height, spreading factor and terrain.
+TERRAIN_RANGE_KM = {"hilly": 2.0, "mixed": 5.0, "open": 10.0}
+ZONE_SIZES = {"small": 0.5, "medium": 0.75, "large": 1.0, "very_large": 1.3}
+RELAY_HOLDOFF_S = 15.0        # a vehicle re-relays the same message at most this often
+MAX_HOPS_DEFAULT = 3
+
 CRASH_TYPES = {
     "impact": "Impact (frontal collision)",
     "rollover": "Rollover",
@@ -76,6 +83,8 @@ class Vehicle:
     lon: float = 0.0
     heading: float = 0.0
     in_network: bool = True
+    relayed: dict = field(default_factory=dict)        # message key -> last relay time
+    relays_done: int = 0
 
 
 @dataclass
@@ -109,6 +118,7 @@ class Session:
     log: list = field(default_factory=list)
     alert_id: int | None = None
     baseline: dict = field(default_factory=dict)
+    lora_off: bool = False          # the crashed box's LoRa radio is dead (antenna destroyed)
 
 
 @dataclass
@@ -119,6 +129,7 @@ class Popup:
     bearing: float
     created: float
     state: str = "pending"          # pending | accepted | declined | standby | no_answer
+    hops: int = 0                   # 0 = heard the crashed box directly
 
 
 @dataclass
@@ -147,7 +158,10 @@ class World:
         self.rng = random.Random(seed)
         self.clock = clock
         self.speedup = 15.0
-        self.lora_range_km = 5.0
+        self.terrain = "mixed"
+        self.lora_range_km = TERRAIN_RANGE_KM[self.terrain]
+        self.max_hops = MAX_HOPS_DEFAULT
+        self.zone_size = "medium"
         self.lora_sf = 9
         self.lora_loss = 0.02
         self.sat = SatChannel(loss=0.1, delay_min=3.0, delay_max=8.0, rng=random.Random(seed))
@@ -167,9 +181,48 @@ class World:
     def _build(self, pts: dict[str, list]):
         self.net = RoadNetwork([Route(rid, region.ROUTE_WAYPOINTS[rid][0], [tuple(p) for p in pts[rid]])
                                 for rid in region.ROUTE_WAYPOINTS])
-        self.zones = [zone_along(self.net.routes[rid], name, f0, f1) for name, rid, f0, f1 in region.DEAD_ZONES]
+        self._build_zones()
         self.bases = [(n, self.net.locate(*p)) for n, p in region.AMBULANCE_BASES]
         self.hospitals = [(n, self.net.locate(*p), trauma) for n, p, trauma in region.HOSPITALS]
+
+    def _build_zones(self):
+        k = ZONE_SIZES[getattr(self, "zone_size", "medium")]
+        self.zones = []
+        for name, rid, f0, f1 in region.DEAD_ZONES:
+            c, h = (f0 + f1) / 2, (f1 - f0) / 2 * k
+            self.zones.append(zone_along(self.net.routes[rid], name, max(0.0, c - h), min(1.0, c + h),
+                                         margin_km=max(0.4, 1.0 * k)))
+
+    def set_zone_size(self, size: str):
+        if size not in ZONE_SIZES:
+            raise ValueError("size must be one of " + ", ".join(ZONE_SIZES))
+        self.zone_size = size
+        self._build_zones()
+        if hasattr(self, "vehicles"):
+            self._update_vehicle_geo()
+
+    def set_terrain(self, terrain: str):
+        if terrain not in TERRAIN_RANGE_KM:
+            raise ValueError("terrain must be one of " + ", ".join(TERRAIN_RANGE_KM))
+        self.terrain, self.lora_range_km = terrain, TERRAIN_RANGE_KM[terrain]
+
+    def set_vehicle_count(self, n: int):
+        """Number of vehicles other than the user's car (minimum 2)."""
+        n = max(2, min(int(n), 30))
+        others = [v for v in self.vehicles.values() if not v.is_user]
+        while len(others) < n:
+            others.append(self.add_random_vehicle())
+        removable = [v for v in reversed(others) if v.state == "driving" and not v.carry]
+        while len(others) > n and removable:
+            v = removable.pop(0)
+            self.remove_vehicle(v.id)
+            others.remove(v)
+        return len(others)
+
+    def set_lora_off(self, sid: int, off: bool):
+        s = self.sessions[sid]
+        s.lora_off = off
+        self._blog(s, "LoRa radio OFF (antenna damaged): only satellite/mobile left" if off else "LoRa radio back ON")
 
     def set_roads(self, pts: dict[str, list], source: str, persist: bool = True):
         if any(s.state in ("countdown", "sending") for s in self.sessions.values()):
@@ -200,6 +253,7 @@ class World:
         self._aid = itertools.count(1)
         self._next_extra = 0x56000200
         self.feed: list[tuple[float, str, str]] = []    # (t, kind, text) world event feed
+        self.links: list = []                            # recent LoRa hops for the map
         self.sat_stats = {k: 0 for k in self.sat_stats}
         self._last_gs_tick = self.t
         self._update_vehicle_geo()
@@ -418,7 +472,7 @@ class World:
     def _transmit(self, s: Session):
         alert, report = self._packets(s)
         s.next_tx = self.t + self.timers.retry_s
-        heard = self._lora_broadcast(s.lat, s.lon, [alert, report], exclude=s.vehicle_id)
+        heard = 0 if s.lora_off else self._lora_broadcast(s.lat, s.lon, [alert, report], exclude=s.vehicle_id)
         if s.in_network:
             for raw in (alert, report):
                 self._at(CELL_LATENCY_S, "station_rx", raw=raw, path="mobile network")
@@ -441,11 +495,16 @@ class World:
             elif wait > 0:
                 via = f"satellite (queued, next pass in {wait:.0f} s)"
         tag = "Alert sent" if s.retries == 0 else f"Resend #{s.retries}"
-        self._blog(s, f"{tag}: LoRa heard by {heard} vehicle(s) within {self.lora_range_km:g} km; {via}")
+        lora = "LoRa OFF" if s.lora_off else f"LoRa heard directly by {heard} vehicle(s) within {self.lora_range_km:g} km"
+        self._blog(s, f"{tag}: {lora}; {via}")
 
     # ------------------------------------------------------------ LoRa
-    def _lora_broadcast(self, lat, lon, packets: list[bytes], exclude: int | None = None) -> int:
+    def _lora_broadcast(self, lat, lon, packets: list[bytes], exclude: int | None = None, hops: int = 0) -> int:
+        """Broadcast from (lat, lon). `hops` is how many relays the packets have already been
+        through; it travels in the radio frame header, outside the signed packet (as in mesh
+        protocols), so relays can count hops without being able to alter the alert."""
         n = 0
+        is_alert = peek_header(packets[0])[0] is PacketType.ALERT
         for v in self.vehicles.values():
             if v.id == exclude:
                 continue
@@ -453,15 +512,40 @@ class World:
                 continue
             if self.rng.random() < self.lora_loss:
                 continue
+            if v.state == "crashed":
+                s = next((x for x in self.sessions.values() if x.vehicle_id == v.id and x.lora_off), None)
+                if s is not None:
+                    continue          # its radio is dead
             n += 1
+            if is_alert:
+                self.links.append((self.t, (lat, lon), (v.lat, v.lon), hops))
             for raw in packets:
-                self._at(time_on_air(len(raw), self.lora_sf), "lora_rx", vid=v.id, raw=raw)
+                self._at(time_on_air(len(raw), self.lora_sf), "lora_rx", vid=v.id, raw=raw, hops=hops)
+        del self.links[:-200]
         return n
 
-    def _ev_lora_rx(self, vid: int, raw: bytes):
+    def _maybe_relay(self, v: Vehicle, raw: bytes, hops: int):
+        """Multi-hop: rebroadcast what we heard so it reaches vehicles beyond the sender's range."""
+        if v.state == "crashed" or hops + 1 >= self.max_hops:
+            return
+        ptype, dev, msg, _ = peek_header(raw)
+        key = (ptype, dev, msg, raw[11] if ptype is PacketType.ACK else 0)
+        if self.t - v.relayed.get(key, -1e9) < RELAY_HOLDOFF_S:
+            return
+        v.relayed[key] = self.t
+        v.relays_done += 1
+        self._at(self.rng.uniform(0.3, 1.0), "lora_relay", vid=v.id, raw=raw, hops=hops + 1)
+
+    def _ev_lora_relay(self, vid: int, raw: bytes, hops: int):
+        v = self.vehicles.get(vid)
+        if v is not None:
+            self._lora_broadcast(v.lat, v.lon, [raw], exclude=vid, hops=hops)
+
+    def _ev_lora_rx(self, vid: int, raw: bytes, hops: int = 0):
         v = self.vehicles.get(vid)
         if v is None:
             return
+        self._maybe_relay(v, raw, hops)
         ptype, dev, msg, _ = peek_header(raw)
         if ptype in (PacketType.ALERT, PacketType.REPORT):
             if v.state == "crashed":
@@ -474,7 +558,7 @@ class World:
                 if s and (vid, s.id) not in self.popups and v.kind != "ambulance":
                     a = decode(raw, None)
                     p = Popup(vid, s.id, round(distance_km(v.lat, v.lon, a.lat, a.lon), 2),
-                              bearing_deg(v.lat, v.lon, a.lat, a.lon), self.t)
+                              bearing_deg(v.lat, v.lon, a.lat, a.lon), self.t, hops=hops)
                     if any(q.session_id == s.id and q.state == "accepted" for q in self.popups.values()):
                         p.state = "standby"
                     self.popups[(vid, s.id)] = p
@@ -681,6 +765,24 @@ class World:
         return out
 
     # ------------------------------------------------------------ snapshot
+    def _eta_live(self, s: Session):
+        """The box counts down the ETA it was sent, the same way the station does, so both match."""
+        amb = next((a for a in self.ambulances.values() if a.session_id == s.id), None)
+        if s.state != "confirmed" or amb is None:
+            return None
+        if amb.state == "to_scene":
+            return round(max(0.0, amb.total_km - amb.done_km) / AMBULANCE_KMH * 60, 1)
+        return 0.0
+
+    def _carry_state(self, p: Popup) -> dict:
+        v, s = self.vehicles[p.vehicle_id], self.sessions[p.session_id]
+        pk = v.carry.get((s.device, s.msg_id), [])
+        alert_raw = [r for r in pk if peek_header(r)[0] is PacketType.ALERT]
+        carry = "uploaded" if alert_raw and all(r in v.uploaded for r in alert_raw) else (
+            "carrying" if alert_raw else "none")
+        relaying = any(k[1] == s.device and k[2] == s.msg_id for k in v.relayed)
+        return {"carry": carry, "relaying": relaying, "in_network": v.in_network}
+
     def static_snapshot(self) -> dict:
         return {
             "region": region.REGION_NAME, "center": region.CENTER, "road_source": self.road_source,
@@ -690,7 +792,7 @@ class World:
             "bases": [{"name": n, "lat": self.net.latlon(p)[0], "lon": self.net.latlon(p)[1]} for n, p in self.bases],
             "hospitals": [{"name": n, "lat": self.net.latlon(p)[0], "lon": self.net.latlon(p)[1], "trauma": t}
                           for n, p, t in self.hospitals],
-            "crash_types": CRASH_TYPES,
+            "crash_types": CRASH_TYPES, "terrains": TERRAIN_RANGE_KM, "zone_sizes": list(ZONE_SIZES),
             "assumptions": {"discovery_min": BASELINE_DISCOVERY_MIN, "drive_kmh": BASELINE_DRIVE_KMH,
                             "call_min": BASELINE_CALL_MIN, "ambulance_kmh": AMBULANCE_KMH, "scene_min": SCENE_MIN},
         }
@@ -713,13 +815,15 @@ class World:
                           "flags": flag_names(s.flags), "volunteers": [self.vehicles[x].name for x in s.volunteers
                                                                        if x in self.vehicles],
                           "log": s.log[-14:], "outcome": self.outcome(s),
-                          "remaining": max(0.0, s.window_end - self.t) if s.state == "countdown" else 0}
+                          "remaining": max(0.0, s.window_end - self.t) if s.state == "countdown" else 0,
+                          "lora_off": s.lora_off, "eta_live": self._eta_live(s)}
                          for s in self.sessions.values()],
             "popups": [{"vehicle_id": p.vehicle_id, "session_id": p.session_id, "state": p.state,
                         "vehicle": self.vehicles[p.vehicle_id].name if p.vehicle_id in self.vehicles else "?",
                         "crash_vehicle": self.vehicles[self.sessions[p.session_id].vehicle_id].name,
                         "distance_km": p.distance_km, "bearing": round(p.bearing), "compass": compass(p.bearing),
-                        "flags": flag_names(self.sessions[p.session_id].flags)}
+                        "flags": flag_names(self.sessions[p.session_id].flags), "hops": p.hops,
+                        **self._carry_state(p)}
                        for p in self.popups.values() if p.vehicle_id in self.vehicles],
             "ambulances": [{"id": a.id, "base": a.base, "hospital": a.hospital, "state": a.state, "lat": a.lat,
                             "lon": a.lon, "session_id": a.session_id,
@@ -731,6 +835,9 @@ class World:
                     "in_view": (not self.sat.blocked) and wait == 0, "next_pass_s": round(wait),
                     "pass_window_s": self.sat.pass_window_s, "period_s": round(self.sat.pass_period()),
                     "delay": [self.sat.delay_min, self.sat.delay_max], "stats": self.sat_stats},
-            "lora": {"range_km": self.lora_range_km, "sf": self.lora_sf},
+            "lora": {"range_km": self.lora_range_km, "sf": self.lora_sf, "terrain": self.terrain,
+                     "max_hops": self.max_hops},
+            "zone_size": self.zone_size,
+            "links": [(round(self.t - t, 1), a, b, h) for (t, a, b, h) in self.links if self.t - t < 6],
             "feed": self.feed[-40:],
         }

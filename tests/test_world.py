@@ -213,3 +213,108 @@ def test_snapshot_is_json():
     run(w, 20)
     json.dumps(w.snapshot())
     json.dumps(w.static_snapshot())
+
+
+# ---------------------------------------------------------------- v0.4
+def _place(w, vid, lat_lon_pred):
+    """Put a vehicle at the first route position satisfying a predicate on (lat, lon)."""
+    for rid, r in w.net.routes.items():
+        n = int(r.length / 0.05)
+        for i in range(n):
+            p = r.point_at(r.length * i / n)
+            if lat_lon_pred(*p):
+                w.vehicles[vid].pos = Pos(rid, r.length * i / n)
+                w._update_vehicle_geo()
+                return True
+    return False
+
+
+def _chain_world(max_hops):
+    w = make_world()
+    keep = [0x56000101, 0x56000102]
+    for vid in list(w.vehicles):
+        if vid != USER and vid not in keep:
+            w.remove_vehicle(vid)
+    for v in w.vehicles.values():
+        v.speed_kmh = 0.0          # hold positions still for the test
+    park(w, USER, "R1", 0.72)
+    w.vehicles[USER].speed_kmh = 0.0
+    c = (w.vehicles[USER].lat, w.vehicles[USER].lon)
+    R = w.lora_range_km
+    assert _place(w, keep[0], lambda la, lo: 3.5 < distance_km(*c, la, lo) < R - 0.3)
+    a = (w.vehicles[keep[0]].lat, w.vehicles[keep[0]].lon)
+    assert _place(w, keep[1], lambda la, lo: distance_km(*c, la, lo) > R + 0.5 and distance_km(*a, la, lo) < R - 0.3)
+    w.max_hops = max_hops
+    s = w.crash(USER, "manual_sos")       # parked, so use the SOS button
+    w.send_now(s.id)
+    run(w, 4)
+    return w, s, keep
+
+
+def test_multi_hop_relay_reaches_beyond_one_radio_range():
+    w, s, (near, far) = _chain_world(max_hops=3)
+    assert w.popups[(near, s.id)].hops == 0
+    assert w.popups[(far, s.id)].hops == 1
+    assert any(h == 1 for (_, _, _, h) in w.links)
+
+
+def test_direct_only_does_not_reach_far_vehicle():
+    w, s, (near, far) = _chain_world(max_hops=1)
+    assert (near, s.id) in w.popups and (far, s.id) not in w.popups
+
+
+def test_terrain_sets_lora_range():
+    w = make_world()
+    w.set_terrain("hilly")
+    assert w.lora_range_km == 2.0
+    w.set_terrain("open")
+    assert w.lora_range_km == 10.0
+    with pytest.raises(ValueError):
+        w.set_terrain("space")
+
+
+def test_vehicle_count_minimum_two():
+    w = make_world()
+    assert w.set_vehicle_count(0) == 2
+    assert len([v for v in w.vehicles.values() if not v.is_user]) == 2
+    assert w.set_vehicle_count(9) == 9
+
+
+def test_zone_size_changes_coverage():
+    from resqbox.world.roads import point_in_polygon
+    w = make_world()
+    r = w.net.routes["R1"]
+    pts = [r.point_at(r.length * i / 200) for i in range(201)]
+    covered = lambda: sum(not w.in_network(*p) for p in pts)
+    w.set_zone_size("small")
+    small = covered()
+    w.set_zone_size("very_large")
+    big = covered()
+    assert 0 < small < big
+    with pytest.raises(ValueError):
+        w.set_zone_size("huge")
+
+
+def test_lora_off_and_sky_blocked_nothing_gets_out():
+    w = make_world()
+    park(w, USER, "R1", 0.72)
+    w.sat.blocked = True
+    s = w.crash(USER, "impact")
+    w.set_lora_off(s.id, True)
+    w.send_now(s.id)
+    run(w, 60)
+    assert s.state == "sending" and s.retries >= 10
+    assert s.t_station is None and w.gs.db.all("SELECT * FROM alerts") == []
+    assert not any(p.session_id == s.id for p in w.popups.values())
+
+
+def test_box_eta_matches_station_eta():
+    w = make_world()
+    s = w.crash(USER, "impact")
+    w.send_now(s.id)
+    w.speedup = 30
+    run(w, 20)
+    snap = w.snapshot()
+    sess = next(x for x in snap["sessions"] if x["id"] == s.id)
+    amb = next(a for a in snap["ambulances"] if a["session_id"] == s.id)
+    assert sess["eta_live"] == amb["eta_min"] and sess["eta_live"] < s.eta_min

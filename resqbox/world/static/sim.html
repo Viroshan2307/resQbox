@@ -28,7 +28,7 @@
     <div id="popups"></div>
     <div class="legend">
       <span><i class="sw zone"></i>no mobile network</span>
-      <span><i class="sw lora"></i>LoRa reach 5 km</span>
+      <span><i class="sw lora"></i><span id="lorareach">LoRa reach 5 km</span></span><span><i class="sw hop"></i>LoRa hop</span>
       <span>🏥 hospital (mock)</span><span>✚ 108 base (mock)</span>
       <span class="muted" id="roadsrc"></span>
     </div>
@@ -42,6 +42,16 @@
         <button id="crashbtn" class="danger">Simulate crash</button>
       </div>
       <p class="muted small">Pick any vehicle to run several crashes at once. The crash is checked by the real detection code first.</p>
+    </div>
+    <div class="card">
+      <h2>Environment</h2>
+      <div class="row wrap">
+        <label>Other vehicles <select id="vcount"></select></label>
+        <label>LoRa range <select id="terrain"><option value="hilly">hilly: 2 km</option><option value="mixed">mixed: 5 km</option><option value="open">open highway: 10 km</option></select></label>
+        <label>Relay hops <select id="hops"><option value="1">1 (direct only)</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></label>
+        <label>No-network zones <select id="zsize"><option value="small">small</option><option value="medium">medium</option><option value="large">large</option><option value="very_large">very large</option></select></label>
+      </div>
+      <p class="muted small">LoRa ranges are typical real-world ballparks for vehicle-mounted 868 MHz radios; real range depends on antennas, height and terrain. Relay hops: other vehicles re-broadcast the alert so it can travel further than one radio's range.</p>
     </div>
     <div class="card">
       <h2>Satellite link <span class="tag">simulated</span></h2>

@@ -5,7 +5,8 @@ const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Typ
   .then(async (r) => { if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.detail || r.statusText); } return r; });
 const ICON = { car: "🚗", bus: "🚌", truck: "🚚", two_wheeler: "🏍️", ambulance: "🚑" };
 let ST = null, W = null, STN = null, map, L_ = {}, markers = {}, ambMarkers = {}, ambPaths = {}, loraCircles = {};
-let dismissed = new Set(), osrmTried = false, fitted = false;
+let dismissed = new Set(), osrmTried = false, fitted = false, linkLayer = null;
+const HOPC = ["#58a6ff", "#bc8cff", "#ff9f43", "#f85149", "#e3b341"];
 
 function toast(msg) { const f = $("#feed"); f.insertAdjacentHTML("afterbegin", `<li class="crash">⚠ ${esc(msg)}</li>`); }
 function setHTML(el, html) { if (el && el._h !== html) { el.innerHTML = html; el._h = html; } }
@@ -85,8 +86,16 @@ function drawWorld() {
   W.sessions.filter((s) => ["countdown", "sending"].includes(s.state)).forEach((s) => {
     active.add(s.id);
     if (!loraCircles[s.id]) loraCircles[s.id] = L.circle([s.lat, s.lon], { radius: W.lora.range_km * 1000, color: "#58a6ff", weight: 2, dashArray: "8 8", fillOpacity: 0.05 }).addTo(L_.dyn);
+    loraCircles[s.id].setRadius(W.lora.range_km * 1000);
+    loraCircles[s.id].setStyle({ opacity: s.lora_off ? 0.15 : 1, fillOpacity: s.lora_off ? 0 : 0.05 });
   });
   Object.keys(loraCircles).forEach((id) => { if (!active.has(+id)) { L_.dyn.removeLayer(loraCircles[id]); delete loraCircles[id]; } });
+  // LoRa hops (last few seconds)
+  if (!linkLayer) linkLayer = L.layerGroup().addTo(map);
+  linkLayer.clearLayers();
+  W.links.forEach(([age, a, b, h]) => L.polyline([a, b], { color: HOPC[Math.min(h, HOPC.length - 1)], weight: 3, opacity: Math.max(0.15, 1 - age / 6) })
+    .bindTooltip(h === 0 ? "direct from the crashed car" : `relay hop ${h}`).addTo(linkLayer));
+  $("#lorareach").textContent = `LoRa reach ${W.lora.range_km} km`;
   // ambulances
   W.ambulances.forEach((a) => {
     if (!ambMarkers[a.id]) ambMarkers[a.id] = L.marker([a.lat, a.lon], { icon: L.divIcon({ className: "", html: '<div class="amb">🚑</div>', iconSize: [24, 24] }), zIndexOffset: 1000 }).addTo(L_.dyn);
@@ -123,10 +132,15 @@ function drawPopups() {
       <div class="small">${esc(p.crash_vehicle)} needs help</div>`;
     else if (p.state === "accepted") body = `<div style="color:#7CFC9A;font-weight:800">✔ YOU ARE RESPONDING</div><div class="row"><span class="arrow" style="transform:rotate(${p.bearing}deg)">⬆</span><span class="dist">${p.distance_km.toFixed(1)} km ${p.compass}</span></div><div class="small">Carrying a copy of the alert to the network</div>`;
     else body = `<div style="color:#ffcf66;font-weight:800">STAND BY</div><div class="small">Another driver is responding to ${esc(p.crash_vehicle)}</div>`;
+    const relayInfo = `<div class="info">
+      <div>${p.hops === 0 ? "📶 heard directly from the crashed car" : `📶 heard via ${p.hops} relay hop${p.hops > 1 ? "s" : ""}`}</div>
+      <div>${p.relaying ? "📡 relaying automatically to vehicles further away" : "📡 relay: not needed / hop limit reached"}</div>
+      <div>${p.carry === "uploaded" ? "✔ alert copy uploaded to the station" : p.carry === "carrying" ? (p.in_network ? "✉ uploading alert copy…" : "✉ carrying alert copy until mobile signal returns") : ""}</div>
+      ${p.state === "pending" ? `<div class="muted">Relaying happens automatically. Accept = you drive to help.</div>` : ""}</div>`;
     const btns = p.state === "pending"
       ? `<div class="btns"><button class="go" data-ans="${k}:1">Accept</button><button data-ans="${k}:0">Decline</button></div>`
       : `<div class="btns"><button data-dismiss="${k}">Close</button></div>`;
-    return `<div class="dev"><div class="hd"><span>resQbox volunteer unit</span><span>LoRa</span></div><div class="small" style="color:#c9d1d9">${esc(p.vehicle)}</div><div class="scr">${body}</div>${btns}</div>`;
+    return `<div class="dev"><div class="hd"><span>resQbox volunteer unit</span><span>LoRa</span></div><div class="small" style="color:#c9d1d9">${esc(p.vehicle)}</div><div class="scr">${body}${relayInfo}</div>${btns}</div>`;
   }).join("");
   setHTML(box, html);
 }
@@ -137,6 +151,8 @@ document.addEventListener("click", (e) => {
   if (d) { dismissed.add(d.dataset.dismiss); drawPopups(); return; }
   const c = e.target.closest("[data-cancel]");
   if (c) { post(`/api/world/session/${c.dataset.cancel}/cancel`); return; }
+  const lo = e.target.closest("[data-lora]");
+  if (lo) { const [sid, off] = lo.dataset.lora.split(":"); post(`/api/world/session/${sid}/lora`, { off: off === "1" }); return; }
   const n = e.target.closest("[data-now]");
   if (n) { post(`/api/world/session/${n.dataset.now}/send_now`); return; }
   const r = e.target.closest("[data-resolve]");
@@ -150,12 +166,16 @@ function boxHTML(s) {
   let big, st;
   if (s.state === "countdown") { big = `${Math.ceil(s.remaining)} s`; st = "Crash detected. Press CANCEL if you are OK."; }
   else if (s.state === "sending") { big = `SOS #${s.retries + 1}`; st = s.volunteers.length ? `Help coming: ${esc(s.volunteers[0])}. Waiting for station confirmation…` : (s.in_network ? "Sending over mobile network + LoRa…" : "No signal: sending over LoRa + satellite…"); }
-  else if (s.state === "confirmed") { big = `ETA ${s.eta_min} min`; st = `Ambulance dispatched. Confirmed via ${esc(s.confirmed_via)}.`; }
+  else if (s.state === "confirmed") {
+    big = s.eta_live == null ? `ETA ${s.eta_min} min` : s.eta_live > 0 ? `ETA ${s.eta_live.toFixed(1)} min` : "AMBULANCE HERE";
+    st = `Ambulance dispatched. Confirmed via ${esc(s.confirmed_via)}.<div class="sub">Station sent ETA ${s.eta_min} min; the box counts it down (real-world minutes).</div>`; }
   else if (s.state === "cancelled") { big = "CANCELLED"; st = "Logged on the box, nothing sent."; }
   else if (s.state === "not_detected") { big = "NO CRASH"; st = "Detector did not flag this event."; }
   else { big = "BEACON"; st = "Battery floor: retries stopped."; }
   const buzz = ["countdown", "sending"].includes(s.state) ? `<span class="buzz on">♪ BEEP</span>` : s.state === "confirmed" ? `<span class="buzz">♪ tone</span>` : "";
-  const btns = s.state === "countdown" ? `<div class="row" style="margin-top:8px"><button class="go" data-cancel="${s.id}">CANCEL (I'm OK)</button><button class="danger" data-now="${s.id}">SEND NOW</button></div>` : "";
+  const loraBtn = ["countdown", "sending"].includes(s.state) ? `<button class="mini ${s.lora_off ? "on" : ""}" data-lora="${s.id}:${s.lora_off ? 0 : 1}" title="Simulate a destroyed LoRa antenna on this car">${s.lora_off ? "LoRa OFF (turn on)" : "Turn LoRa off"}</button>` : "";
+  const btns = `<div class="row wrap" style="margin-top:8px">${s.state === "countdown" ? `<button class="go" data-cancel="${s.id}">CANCEL (I'm OK)</button><button class="danger" data-now="${s.id}">SEND NOW</button>` : ""}${loraBtn}</div>`;
+  if (s.state === "sending" && s.lora_off && !s.in_network && W.sat.blocked) st += `<div class="sub" style="color:#ff9a95">LoRa off and sky blocked: nothing can get out. The box keeps retrying.</div>`;
   return `<div class="box"><div class="row between"><h3>Black box · ${esc(s.vehicle)}</h3><span class="muted small">${esc(ST.crash_types[s.crash_type])} · ${s.in_network ? "mobile signal" : "NO SIGNAL"}</span></div>
     <div class="top" style="margin-top:6px"><div class="led ${led}"></div><div class="lcd"><div class="big">${big}</div><div class="st">${st}</div></div>${buzz}</div>${btns}
     <ul class="blog">${s.log.slice().reverse().map(([t, x]) => `<li><span class="t">${rel(t)}</span>${esc(x)}</li>`).join("")}</ul></div>`;
@@ -228,6 +248,19 @@ $("#loss").onchange = (e) => post("/api/world/sat", { loss: +e.target.value / 10
 $("#sats").onchange = (e) => post("/api/world/sat", { satellites: +e.target.value });
 $("#block").onclick = () => post("/api/world/sat", { blocked: !W.sat.blocked });
 $("#speed").onchange = (e) => post("/api/world/speed", { speedup: +e.target.value });
+$("#vcount").innerHTML = [2, 3, 4, 5, 6, 8, 10, 12].map((n) => `<option value="${n}">${n}</option>`).join("");
+$("#vcount").onchange = (e) => post("/api/world/vehicle_count", { n: +e.target.value });
+$("#terrain").onchange = (e) => post("/api/world/lora", { terrain: e.target.value });
+$("#hops").onchange = (e) => post("/api/world/lora", { max_hops: +e.target.value });
+$("#zsize").onchange = (e) => post("/api/world/zones", { size: e.target.value });
+function drawEnv() {
+  const others = W.vehicles.filter((v) => !v.is_user).length;
+  const vc = $("#vcount");
+  if (document.activeElement !== vc) { if (![...vc.options].some((o) => +o.value === others)) vc.insertAdjacentHTML("beforeend", `<option value="${others}">${others}</option>`); vc.value = String(others); }
+  if (document.activeElement !== $("#terrain")) $("#terrain").value = W.lora.terrain;
+  if (document.activeElement !== $("#hops")) $("#hops").value = String(W.lora.max_hops);
+  if (document.activeElement !== $("#zsize")) $("#zsize").value = W.zone_size;
+}
 $("#addveh").onclick = () => post("/api/world/vehicles");
 $("#reset").onclick = () => { dismissed.clear(); Object.values(ambMarkers).concat(Object.values(ambPaths)).forEach((m) => L_.dyn.removeLayer(m)); ambMarkers = {}; ambPaths = {}; post("/api/world/reset"); };
 $("#results").onclick = () => window.open("/api/world/results", "_blank");
@@ -243,7 +276,7 @@ function connect() {
     else if (msg.type === "world" && ST) {
       W = msg.data;
       $("#speed").value = String(W.speedup);
-      drawWorld(); drawPopups(); drawBoxes(); drawSat(); drawFeed(); drawStation();
+      drawWorld(); drawPopups(); drawBoxes(); drawSat(); drawEnv(); drawFeed(); drawStation();
     }
   };
 }

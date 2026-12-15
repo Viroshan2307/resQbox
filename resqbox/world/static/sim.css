@@ -85,3 +85,8 @@ h3 { margin:0; font-size:15px; }
 .sky { margin-top:8px; font-size:12px; display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
 .skydot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:4px; vertical-align:middle; }
 details summary { cursor:pointer; color:var(--muted); font-size:12px; } pre { background:#0b0d10; padding:6px; border-radius:6px; font-size:11px; overflow-x:auto; }
+.sw.hop { height:3px; background:linear-gradient(90deg,#58a6ff,#bc8cff,#ff9f43); }
+.dev .info { font-size:11px; color:#c9d1d9; border-top:1px dashed #2d3a2f; margin-top:6px; padding-top:4px; }
+.dev .info div { margin:1px 0; }
+.lcd .sub { font-size:11px; color:#5fbf7a; }
+button.mini { padding:2px 8px; font-size:12px; }

@@ -49,6 +49,22 @@ This opens a live map of the Kolli Hills ghat road at http://127.0.0.1:8000:
   "without resQbox" baseline (someone finds the crash, drives to a signal, calls 108).
   The baseline numbers are assumptions and are shown on screen.
 - **Results** opens a one-page Markdown summary for the README and deck; **Reset** clears everything.
+- **Environment (v0.4):** number of other vehicles (2 to 12), LoRa range by terrain
+  (hilly 2 km, mixed 5 km, open highway 10 km: typical real-world ballparks for
+  vehicle-mounted 868 MHz radios, not guarantees), relay hops (1 = direct only, up to 4),
+  and the size of the no-network zones (small, medium (default), large, very large).
+- **Multi-hop relay:** vehicles that hear an alert re-broadcast it automatically (at most
+  once per 15 s per message, up to the hop limit), so it can travel further than one
+  radio's range. Coloured lines on the map show each hop. The hop count travels in the
+  radio frame header, outside the signed packet, so relays cannot alter the alert.
+- **Relaying is separate from Accept:** the driver screens show "relaying automatically"
+  and "carrying alert copy / uploaded" on their own. Accept only means "I will drive to
+  help". The ground station sends an ambulance as soon as any copy reaches it, whether
+  or not a volunteer has accepted.
+- **Turn LoRa off** on a crashed car's black box simulates a destroyed antenna. With LoRa
+  off, the sky blocked and no mobile signal, nothing gets out: the box keeps retrying and
+  the station receives nothing. That is shown, not hidden.
+- The black box counts down the ETA the station sent, so it matches the station's live ETA.
 
 Movement on the map is sped up (Map speed, default 15x) so an ambulance drive takes
 about a minute; ETAs and golden-hour figures are in real-world minutes. The cancel
@@ -139,7 +155,7 @@ arriving at the scene) or when any gateway in range has it.
 ## Tests
 
 ```bash
-pytest -q                     # 98 tests: protocol, tamper rejection, detection, links, ground station, API
+pytest -q                     # 105 tests: protocol, tamper rejection, detection, links, ground station, API
 make -C firmware/test         # C encoder vs Python vectors, byte for byte (gcc + OpenSSL headers)
 python scripts/detection_report.py
 python scripts/loss_experiment.py --runs 1000

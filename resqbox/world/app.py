@@ -43,6 +43,23 @@ class SpeedBody(BaseModel):
     speedup: float
 
 
+class LoraBody(BaseModel):
+    terrain: str | None = None
+    max_hops: int | None = None
+
+
+class ZoneBody(BaseModel):
+    size: str
+
+
+class CountBody(BaseModel):
+    n: int
+
+
+class OffBody(BaseModel):
+    off: bool
+
+
 class RoadsBody(BaseModel):
     routes: dict[str, list[list[float]]]
     source: str = "OpenStreetMap via OSRM"
@@ -123,6 +140,29 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
     async def send_now(sid: int):
         guard(world.send_now, sid)
         return {"ok": True}
+
+    @app.post("/api/world/session/{sid}/lora")
+    async def lora_off(sid: int, b: OffBody):
+        guard(world.set_lora_off, sid, b.off)
+        return {"ok": True, "lora_off": b.off}
+
+    @app.post("/api/world/lora")
+    async def lora(b: LoraBody):
+        if b.terrain is not None:
+            guard(world.set_terrain, b.terrain)
+        if b.max_hops is not None:
+            world.max_hops = max(1, min(b.max_hops, 6))
+        return world.snapshot()["lora"]
+
+    @app.post("/api/world/zones")
+    async def zones(b: ZoneBody):
+        guard(world.set_zone_size, b.size)
+        static_version["v"] += 1
+        return {"ok": True, "size": world.zone_size}
+
+    @app.post("/api/world/vehicle_count")
+    async def vehicle_count(b: CountBody):
+        return {"ok": True, "others": world.set_vehicle_count(b.n)}
 
     @app.post("/api/world/popup/{vid}/{sid}")
     async def answer(vid: int, sid: int, b: AnswerBody):
