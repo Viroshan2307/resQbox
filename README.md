@@ -461,12 +461,12 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 
 ## 👥 Team Favela
 
-| Member |
-|---|
-| Ranjith G |
-| Viroshan S |
-| Muzammil Sahul |
-| Lakshith A |
+| Member | Role | Responsibilities |
+|---|---|---|
+| **Viroshan S** | Team lead · idea & system design · software developer | Original idea, overall architecture, crash-alert workflow, ground station and simulation software, deployment of the live demo |
+| **Ranjith G** | Hardware builder · firmware | ESP32 + LoRa black box build, sensor wiring (MPU6050, GPS), firmware port, bench and toy-car crash tests |
+| **Muzammil Sahul** | Pitch & media | Pitch deck (PPT), demo video recording and editing, build photos |
+| **Lakshith A** | Research & testing | Sourcing facts and statistics, citations and credits, field test plan (range, night, rain), results table |
 
 ## 📚 Credits and sources
 
