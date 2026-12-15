@@ -1,0 +1,9 @@
+{
+  "name": "GPS sim (NEO-6M stand-in)",
+  "author": "resQbox team Favela",
+  "pins": ["VCC", "GND", "TX", "RX"],
+  "controls": [
+    { "id": "speed", "label": "Vehicle speed (km/h)", "type": "range", "min": 0, "max": 120, "step": 1 },
+    { "id": "fix", "label": "GPS fix (1 = yes, 0 = lost)", "type": "range", "min": 0, "max": 1, "step": 1 }
+  ]
+}

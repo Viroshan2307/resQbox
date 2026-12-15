@@ -12,7 +12,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![LoRa](https://img.shields.io/badge/LoRa-865--867%20MHz-6e40c9?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-108%20passing-2ea043?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-129%20passing-2ea043?style=flat-square)
 ![Status](https://img.shields.io/badge/stage-software%20prototype-orange?style=flat-square)
 
 [Live demo](https://resqbox.onrender.com) ·
@@ -21,6 +21,7 @@
 [Architecture](#-architecture) ·
 [Simulation](#-the-interactive-simulation) ·
 [Run it locally](#-run-it-on-your-computer) ·
+[Wokwi black box](#-the-black-box-in-the-wokwi-simulator) ·
 [Hardware](#-building-the-hardware) ·
 [Results](#-results-so-far)
 
@@ -177,10 +178,12 @@ resQbox/
 │   ├── sim.py               ▶ python -m resqbox.sim   (interactive simulation)
 │   └── demo.py              ▶ python -m resqbox.demo  (scripted stories)
 ├── firmware/
+│   ├── wokwi/                       ESP32 black box firmware + Wokwi project (wiring, GPS stand-in chip)
 │   ├── include/resqbox_protocol.h   Packet format in C for the ESP32
-│   └── test/                        C test against Python-generated vectors
+│   ├── platformio.ini               Build the same firmware for the real board
+│   └── test/                        C tests: packets vs Python vectors, detector vs Python
 ├── scripts/                 Detection report, loss experiment, fake-alert test, test vectors
-├── tests/                   108 pytest tests
+├── tests/                   129 pytest tests
 ├── docs/images/             Screenshots and diagrams
 ├── docs/diagrams/           Source of the diagrams (HTML)
 ├── render.yaml · Procfile   One-click deploy to Render
@@ -292,7 +295,7 @@ python scripts/detection_report.py
 python scripts/loss_experiment.py --runs 1000
 ```
 
-`--story` can be `main`, `sat-blocked`, `lossy`, `no-volunteer` or `false-alarm`. While the classic demo is running, `python scripts/send_fake_alert.py` sends forged packets to check they are rejected. The C packet test needs gcc and OpenSSL headers: `make -C firmware/test`.
+`--story` can be `main`, `sat-blocked`, `lossy`, `no-volunteer` or `false-alarm`. While the classic demo is running, `python scripts/send_fake_alert.py` sends forged packets to check they are rejected. The C tests (packets byte for byte, and the firmware crash detector against the Python one) need gcc, g++ and OpenSSL headers: `make -C firmware/test`.
 
 <details>
 <summary><b>Run each part as a separate program</b></summary>
@@ -330,6 +333,37 @@ Each visitor gets a separate simulation (up to 25 at once, idle ones dropped aft
 
 ---
 
+## 🧪 The black box in the Wokwi simulator
+
+Before the boards arrive, the **real black box firmware** runs in [Wokwi](https://wokwi.com), a free online ESP32 simulator. Same code that will be flashed onto the hardware: it reads a virtual MPU6050 at 100 Hz, parses NMEA from a GPS, runs the crash detector, beeps and counts down 15 s on the OLED, then builds the real signed 30-byte alert and 33-byte report and resends them until the ground station's signed confirmation comes back. The crash appears on the live map.
+
+<p align="center"><img src="docs/images/wokwi-wiring.png" alt="Wokwi wiring: ESP32 DevKit with MPU6050, SSD1306 OLED, GPS stand-in chip, buzzer, red/amber/green LEDs, CANCEL and SOS buttons" width="100%"></p>
+
+| In Wokwi | On the real board | Why |
+|---|---|---|
+| ESP32 DevKit | ESP32 LoRa 868 MHz board | Same firmware; pins in `config.h` |
+| MPU6050, OLED, buzzer, LEDs, CANCEL / SOS buttons | The same parts | Wokwi has all of them |
+| **GPS sim** custom chip (`gps-sim.chip.c`) | NEO-6M | Wokwi has no GPS part. The chip sends real NMEA at 9600 baud while driving the Kolli Hills ghat road into the no-network section; a slider sets the speed, another drops the fix |
+| **Wi-Fi uplink** to the ground station | LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa. The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the board. The server re-broadcasts the box's exact bytes on the simulated LoRa channel, so nearby vehicles on the map still get the alert |
+
+The ground station checks every packet from the box exactly as on the other paths: HMAC tag with the box's key, timestamp window, duplicates merged. A forged or altered packet is rejected. The C++ crash detector (`firmware/wokwi/detector.h`) is a line-by-line port of `resqbox/detection.py`, and a test runs all recorded traces through both and checks they agree.
+
+### Run it in your browser
+
+1. Open the live map in its own room: **[resqbox.onrender.com/?room=wokwi](https://resqbox.onrender.com/?room=wokwi)** (this also wakes the free server).
+2. Download this repository (**Code → Download ZIP**) and unzip it.
+3. Open **[wokwi.com/projects/new/esp32](https://wokwi.com/projects/new/esp32)**. In the file tabs menu (the ▾ next to the tabs) choose **Upload file(s)…** and select **all 11 files** in `firmware/wokwi/`. Replace `sketch.ino` and `diagram.json` when asked.
+4. Press the green ▶ button. The Serial Monitor shows `[wifi] ground station reachable`, and the OLED shows the GPS position and speed.
+5. Make a crash (bench thresholds, so the sliders are enough). Click the **MPU6050** and set **accelX to −2 g** (impact). Within 5 seconds click the **GPS sim** chip and drag **speed to 0** (sudden stop). Two checks agree: **CRASH**.
+6. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait.
+7. The alert goes out. Within a few seconds the crashed car appears on the map with an ambulance on its way, and the box turns **green: "HELP IS COMING, ETA x min"**. Press **CANCEL** to re-arm it.
+
+Other things to try: **hold SOS for 3 s** (manual alert); tilt for a **rollover** (accelZ 0, accelY 1 for 2 s) together with an impact; a **pothole** (accelX −2 g for a moment, no speed drop) is not a crash. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
+
+> Wokwi in the browser can only reach public websites, so it uses the live site. A real board on the same Wi-Fi as your PC can use your own ground station: set `RQ_SERVER` in `config.h` to `"http://<your PC's IP>:8000"` and start the simulation with `python -m resqbox.sim --host 0.0.0.0`.
+
+---
+
 ## 🔧 Building the hardware
 
 The software was built first so the hardware build only has to swap the simulated parts for real ones. The detection code and packet format are written to move to the ESP32 unchanged (the C packet code is already tested byte for byte against Python).
@@ -359,7 +393,7 @@ The software was built first so the hardware build only has to swap the simulate
 
 - **Toolchain:** PlatformIO + Arduino-ESP32.
 - **Libraries:** RadioLib (LoRa), TinyGPSPlus (GPS), an MPU6050 library, mbedTLS (HMAC-SHA256, built into the ESP32 SDK).
-- **Port:** `resqbox/detection.py` → C (it uses no numpy on purpose), and use `firmware/include/resqbox_protocol.h` as is.
+- **Port:** ✅ done. `resqbox/detection.py` → `firmware/wokwi/detector.h` (C++, checked against Python), packet code `resqbox_protocol.h` as is. The full firmware already runs in Wokwi (above) and compiles for the ESP32 with Wi-Fi or LoRa (SX1262 / SX1276).
 - **Radio:** SF9–SF10, 125 kHz on the road for range; SF7 on the bench for speed. A 30-byte alert takes well under half a second on air at SF9.
 - **Satellite:** simulated by the ground gateway until a licensed satellite IoT service is chosen (satellite devices need DoT permission in India).
 
@@ -453,6 +487,7 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 - [x] Simulated LoRa and satellite links, store-and-forward, multi-hop relay
 - [x] Ground station with dispatch, escalation and live dashboard
 - [x] Interactive map simulation, deployed online
+- [x] ESP32 firmware running in the Wokwi simulator, alerting the live ground station
 - [ ] ESP32 hardware build and toy-car crash tests
 - [ ] Field range tests on a ghat road (day, night, rain)
 - [ ] Real satellite IoT service (licensed in India)

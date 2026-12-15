@@ -77,6 +77,10 @@ class OffBody(BaseModel):
     off: bool
 
 
+class UplinkBody(BaseModel):
+    hex: str
+
+
 class RoadsBody(BaseModel):
     routes: dict[str, list[list[float]]]
     source: str = "OpenStreetMap via OSRM"
@@ -278,6 +282,26 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
             raise HTTPException(409, str(e))
         world._static_v += 1
         return {"ok": True, "source": world.road_source}
+
+    @app.post("/api/device/uplink")
+    async def device_uplink(b: UplinkBody, world: World = WD):
+        """Uplink for black boxes running the real firmware (firmware/wokwi) over Wi-Fi.
+        Body: {"hex": "<one signed packet>"}. The station verifies the HMAC tag like on every
+        other path; for an alert the reply carries "ack_hex", the station-signed confirmation
+        the box checks before it stops resending. Open the same ?room= in a browser to watch."""
+        h = b.hex.replace(" ", "")
+        if len(h) > 256:
+            raise HTTPException(413, "packet too long")
+        try:
+            raw = bytes.fromhex(h)
+        except ValueError:
+            raise HTTPException(400, "hex is not valid hex")
+        return world.hardware_uplink(raw)
+
+    @app.get("/api/device/time")
+    async def device_time():
+        """UTC time for boxes that have no GPS date yet (the Wokwi GPS stand-in has none)."""
+        return PlainTextResponse(str(int(time.time())))
 
     @app.post("/api/alerts/{aid}/resolve")
     async def resolve(aid: int, world: World = WD):

@@ -64,6 +64,12 @@ VEHICLE_TYPE = {"car": VehicleType.CAR, "bus": VehicleType.BUS, "truck": Vehicle
                 "two_wheeler": VehicleType.TWO_WHEELER}
 ROADS_CACHE = Path(__file__).parent / "roads_cache.json"
 
+# Black boxes running the REAL ESP32 firmware (firmware/wokwi), e.g. in the Wokwi simulator.
+# They post their signed packets over Wi-Fi to /api/device/uplink; the sim shows them on the
+# map. Demo keys (protocol.demo_key), same as every other prototype device.
+HW_DEVICES = {0xB0C5F001: "Wokwi black box (ESP32 firmware)"}
+HW_CRASH_TYPE = "hardware"
+
 
 @dataclass
 class Vehicle:
@@ -125,6 +131,8 @@ class Session:
     alert_id: int | None = None
     baseline: dict = field(default_factory=dict)
     lora_off: bool = False          # the crashed box's LoRa radio is dead (antenna destroyed)
+    hardware: bool = False          # a real firmware box (Wokwi/ESP32) sending over Wi-Fi: it runs its own
+                                    # countdown and retries, the sim only shows it and relays its bytes
 
 
 @dataclass
@@ -251,6 +259,8 @@ class World:
         self.vehicles: dict[int, Vehicle] = {}
         for vid, name, kind, rid, frac, d, spd, user in region.VEHICLES:
             self.add_vehicle(vid, name, kind, Pos(rid, self.net.routes[rid].length * frac), d, spd, user)
+        for dev, name in HW_DEVICES.items():
+            self.gs.register_device(dev, name, "car")
         self.sessions: dict[int, Session] = {}
         self.popups: dict[tuple[int, int], Popup] = {}
         self.ambulances: dict[int, Ambulance] = {}
@@ -484,6 +494,8 @@ class World:
 
     def _sessions_tick(self):
         for s in self.sessions.values():
+            if s.hardware:
+                continue        # the real box does its own countdown and resends
             if s.state == "countdown" and self.t >= s.window_end:
                 self._blog(s, "Cancel window expired, nobody pressed Cancel")
                 self._start_sending(s)
@@ -704,8 +716,8 @@ class World:
     def _downlink(self, raw: bytes):
         _, dev, msg, _ = peek_header(raw)
         s = self._session_by(dev, msg)
-        if s is None:
-            return
+        if s is None or s.hardware:
+            return      # a firmware box gets the confirmation in the reply to its Wi-Fi upload
         if s.in_network:
             self._at(CELL_LATENCY_S, "box_rx", sid=s.id, raw=raw, via="mobile network")
             return
@@ -728,13 +740,83 @@ class World:
             return
         s.state, s.t_confirmed, s.eta_min = "confirmed", self.t, ack.eta_min
         s.ack_raw = raw
-        s.confirmed_via = "satellite" if via == "satellite" else (
+        s.confirmed_via = via if via.startswith("Wi-Fi") else "satellite" if via == "satellite" else (
             "mobile network" if via == "mobile network" else (
                 f"LoRa relay (uploaded by {s.uploaded_by})" if s.uploaded_by else "LoRa relay"))
         self._blog(s, f"GREEN LED + tone: station confirmed via {s.confirmed_via}. "
                       f"Ambulance dispatched, ETA {ack.eta_min} min. Resending stopped.")
         self._feed("confirm", f"{self.vehicles[s.vehicle_id].name} got the station's confirmation "
                               f"({s.confirmed_via}), {self.t - s.t_crash:.0f} s after the crash")
+
+    # ------------------------------------------------------------ real firmware (Wokwi / ESP32)
+    def hardware_uplink(self, raw: bytes) -> dict:
+        """A packet from a black box running the real firmware, posted over Wi-Fi.
+
+        The ground station checks it exactly like any other copy (HMAC tag with the box's
+        key, timestamp window, de-duplication). Only a packet that passes is put on the map:
+        the box's car appears at the GPS position in the alert, its bytes are broadcast on
+        the simulated LoRa channel (the Wokwi board has no radio; a real box would transmit
+        them itself), and the station's signed confirmation goes back in the HTTP reply."""
+        path = "wifi:Wokwi box"
+        try:
+            ptype, dev, msg, _ = peek_header(raw)
+        except Exception:
+            return self.gs.ingest(raw, path)            # logs the rejection
+        key = self.gs.keys.get(dev)
+        if dev not in HW_DEVICES or key is None:
+            return self.gs.reject(raw, path, f"device {dev:08X} is not a registered firmware box")
+        try:
+            pkt = decode(raw, key)
+        except (IntegrityError, ValueError):
+            return self.gs.ingest(raw, path)            # logs "bad integrity tag" / malformed
+        s = next((x for x in self.sessions.values() if x.hardware and x.device == dev and x.msg_id == msg), None)
+        if s is None and ptype is PacketType.ALERT:
+            s = self._hardware_session(pkt)
+        res = self.gs.ingest(raw, path)
+        if not res.get("ok"):
+            if s is not None and s.t_station is None:
+                s.state = "gave_up"
+                self._blog(s, f"Ground station rejected the alert: {res.get('reason')}")
+            return res
+        if s is not None:
+            if ptype is PacketType.ALERT:
+                s.last_alert, s.retries = raw, pkt.retry
+                s.tx_log.append((self.t, pkt.retry, "Wi-Fi", "received by the station"))
+                del s.tx_log[:-12]
+                if s.t_station is None:
+                    s.t_station, s.alert_id = self.t, res.get("alert_id")
+                    self._feed("station", f"Ground station received the alert from {HW_DEVICES[dev]} over Wi-Fi")
+                self._blog(s, ("Alert received" if pkt.retry == 0 else f"Resend #{pkt.retry} received")
+                           + " over Wi-Fi; bytes re-broadcast on simulated LoRa")
+            elif ptype is PacketType.REPORT:
+                s.last_report = raw
+                s.peak_g, s.tilt, s.detect_ms = pkt.peak_g, pkt.tilt_deg, pkt.detect_ms
+                s.speed_before = pkt.speed_before_kmh
+            if not s.lora_off and ptype in (PacketType.ALERT, PacketType.REPORT):
+                self._lora_broadcast(s.lat, s.lon, [raw], exclude=s.vehicle_id)
+            if res.get("ack_hex") and s.state == "sending":
+                self._box_ack(s, bytes.fromhex(res["ack_hex"]), via="Wi-Fi (reply to the upload)")
+        return res
+
+    def _hardware_session(self, a: FlashAlert) -> Session:
+        dev = a.device_id
+        pos = self.net.locate(a.lat, a.lon)
+        v = self.vehicles.get(dev)
+        if v is None:
+            v = self.add_vehicle(dev, HW_DEVICES[dev], "car", pos, 1, 0.0)
+        v.pos, v.state, v.speed_kmh, v.held, v.path = pos, "crashed", 0.0, True, []
+        self._update_vehicle_geo()
+        sid = next(self._sid)
+        s = Session(sid, dev, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(pos.route, pos.s),
+                    in_network=self.in_network(a.lat, a.lon), flags=int(a.flags), msg_id=a.msg_id,
+                    state="sending", t_sent=self.t, hardware=True)
+        s.baseline = self._baseline(s)
+        self.sessions[sid] = s
+        self._blog(s, f"Real firmware box: {', '.join(flag_names(a.flags))} at {a.lat:.5f}, {a.lon:.5f} "
+                      f"(countdown and retries run on the ESP32)")
+        self._feed("crash", f"CRASH: {HW_DEVICES[dev]} (real ESP32 firmware, sent over Wi-Fi)"
+                            + ("" if s.in_network else ", inside a NO-network zone"))
+        return s
 
     # ------------------------------------------------------------ ambulances
     def _plan_ambulance(self, alert: dict) -> dict:
@@ -850,7 +932,7 @@ class World:
             "bases": [{"name": n, "lat": self.net.latlon(p)[0], "lon": self.net.latlon(p)[1]} for n, p in self.bases],
             "hospitals": [{"name": n, "lat": self.net.latlon(p)[0], "lon": self.net.latlon(p)[1], "trauma": t}
                           for n, p, t in self.hospitals],
-            "crash_types": CRASH_TYPES, "terrains": TERRAIN_RANGE_KM, "zone_sizes": list(ZONE_SIZES),
+            "crash_types": CRASH_TYPES, "hw_crash_type": "Real ESP32 firmware (Wokwi)", "terrains": TERRAIN_RANGE_KM, "zone_sizes": list(ZONE_SIZES),
             "assumptions": {"discovery_min": BASELINE_DISCOVERY_MIN, "drive_kmh": BASELINE_DRIVE_KMH,
                             "call_min": BASELINE_CALL_MIN, "ambulance_kmh": AMBULANCE_KMH, "scene_min": SCENE_MIN},
         }
@@ -868,7 +950,7 @@ class World:
             "sessions": [{**{k: getattr(s, k) for k in (
                 "id", "vehicle_id", "crash_type", "t_crash", "lat", "lon", "in_network", "peak_g", "tilt", "state",
                 "window_end", "msg_id", "retries", "t_sent", "t_station", "t_confirmed", "confirmed_via", "eta_min",
-                "alert_id", "uploaded_by")},
+                "alert_id", "uploaded_by", "hardware")},
                           "vehicle": self.vehicles[s.vehicle_id].name if s.vehicle_id in self.vehicles else "?",
                           "flags": flag_names(s.flags), "volunteers": [self.vehicles[x].name for x in s.volunteers
                                                                        if x in self.vehicles],

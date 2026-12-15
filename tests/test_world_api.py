@@ -73,3 +73,57 @@ def test_move_hold_and_packet_viewer():
         assert p["transmissions"] and p["transmissions"][0]["retry"] == 0
         # a crashed car can't be moved
         assert c.post(f"/api/world/vehicle/{user['id']}/move", json={"lat": lat, "lon": lon}).status_code == 400
+
+
+def test_firmware_box_uplink_over_wifi():
+    """A box running the real firmware (Wokwi) posts its signed packets; the crash shows on the
+    map, nearby simulated vehicles hear it on LoRa, and the reply carries the signed confirmation."""
+    import time
+    from resqbox.protocol import (Ack, AckStatus, CrashFlags, FlashAlert, FullReport, VehicleType,
+                                  decode, demo_key)
+    from resqbox.world.engine import HW_DEVICES
+    dev = next(iter(HW_DEVICES))
+    key = demo_key(dev)
+    now = int(time.time())
+    lat, lon = 11.2700, 78.2900       # on the ghat road, inside the no-network zone
+    alert = FlashAlert(dev, 0x4242, now, lat, lon, CrashFlags.IMPACT | CrashFlags.ROLLOVER).encode(key)
+    report = FullReport(dev, 0x4242, now + 1, 3.2, 41.0, 88, VehicleType.CAR, 2, False, 99, 0, 120).encode(key)
+    with TestClient(create_world_app(seed=1)) as c:
+        r = c.post("/api/device/uplink?room=wokwi", json={"hex": alert.hex()}).json()
+        assert r["ok"] and not r["duplicate"]
+        ack = decode(bytes.fromhex(r["ack_hex"]), key)          # signed with the box's own key
+        assert isinstance(ack, Ack) and ack.status == AckStatus.DISPATCHED and ack.msg_id == 0x4242
+        assert c.post("/api/device/uplink?room=wokwi", json={"hex": report.hex()}).json()["ok"]
+        w = c.get("/api/world?room=wokwi").json()["world"]
+        s = next(x for x in w["sessions"] if x["hardware"])
+        assert s["state"] == "confirmed" and s["confirmed_via"].startswith("Wi-Fi")
+        assert s["peak_g"] == 3.2 and set(s["flags"]) >= {"impact", "rollover"}
+        assert any(v["id"] == dev and v["state"] == "crashed" for v in w["vehicles"])
+        assert w["ambulances"], "an ambulance should be dispatched"
+        # a resend (same message id) is merged, still answered with the confirmation
+        again = FlashAlert(dev, 0x4242, now, lat, lon, CrashFlags.IMPACT | CrashFlags.ROLLOVER, 1, 1).encode(key)
+        r2 = c.post("/api/device/uplink?room=wokwi", json={"hex": again.hex()}).json()
+        assert r2["duplicate"] and r2["ack_hex"]
+        assert len(c.get("/api/state?room=wokwi").json()["alerts"]) == 1
+        # the other rooms never see it
+        assert not c.get("/api/world").json()["world"]["sessions"]
+
+
+def test_firmware_uplink_rejects_forgeries():
+    import time
+    from resqbox.protocol import CrashFlags, FlashAlert, demo_key
+    from resqbox.world.engine import HW_DEVICES
+    dev = next(iter(HW_DEVICES))
+    now = int(time.time())
+    with TestClient(create_world_app(seed=1)) as c:
+        wrong_key = FlashAlert(dev, 7, now, 11.27, 78.29, CrashFlags.IMPACT).encode(b"x" * 32)
+        r = c.post("/api/device/uplink?room=test1", json={"hex": wrong_key.hex()}).json()
+        assert not r["ok"] and "integrity" in r["reason"]
+        good = FlashAlert(dev, 8, now, 11.27, 78.29, CrashFlags.IMPACT).encode(demo_key(dev))
+        moved = good[:11] + (113500000).to_bytes(4, "big") + good[15:]
+        assert not c.post("/api/device/uplink?room=test1", json={"hex": moved.hex()}).json()["ok"]
+        sim_car = FlashAlert(USER, 9, now, 11.27, 78.29, CrashFlags.IMPACT).encode(demo_key(USER))
+        assert not c.post("/api/device/uplink?room=test1", json={"hex": sim_car.hex()}).json()["ok"]
+        assert c.post("/api/device/uplink?room=test1", json={"hex": "zz"}).status_code == 400
+        assert not c.get("/api/world?room=test1").json()["world"]["sessions"]
+        assert int(c.get("/api/device/time").text) > 1_700_000_000

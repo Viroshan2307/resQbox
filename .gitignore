@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 firmware/test/test_protocol
 resqbox/world/roads_cache.json
+firmware/test/test_detector

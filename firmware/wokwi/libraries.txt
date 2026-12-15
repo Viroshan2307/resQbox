@@ -1,0 +1,5 @@
+# Wokwi installs these from the Arduino Library Manager.
+TinyGPSPlus
+Adafruit SSD1306
+Adafruit GFX Library
+Adafruit BusIO
