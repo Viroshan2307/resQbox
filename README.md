@@ -36,7 +36,7 @@
 
 | | |
 |---|---|
-| **Team** | Favela: Ranjith G, Viroshan S, Muzammil Sahul, Lakshith A |
+| **Team** | Ranjith G, Viroshan S, Muzammil Sahul, Lakshith A |
 | **Hackathon** | IIT Madras Road Safety Innovation Challenge & Hackathon 2027 (CoERS, IIT Madras) |
 | **Theme** | Theme 3: Emergency Care, post-crash response |
 | **Road users** | Car, bus, truck and two-wheeler occupants on hill, forest, border and remote highway roads |
