@@ -94,6 +94,18 @@ private:
             code = http.GET();
         }
         if (code > 0) reply = http.getString();
+        else {
+            // say why the connection failed: DNS, TCP or TLS
+            char tls_err[96] = "";
+            if (url.startsWith("https")) tls.lastError(tls_err, sizeof tls_err);
+            IPAddress ip;
+            String host = url.substring(url.indexOf("//") + 2);
+            host = host.substring(0, host.indexOf('/') < 0 ? host.length() : host.indexOf('/'));
+            bool dns = WiFi.hostByName(host.c_str(), ip) == 1;
+            Serial.printf("[wifi] %s failed: %s | DNS %s -> %s | TLS: %s\n", host.c_str(),
+                          HTTPClient::errorToString(code).c_str(), dns ? "ok" : "FAILED",
+                          dns ? ip.toString().c_str() : "-", tls_err[0] ? tls_err : "no error");
+        }
         http.end();
         return code;
     }
@@ -111,7 +123,7 @@ private:
                 Serial.printf("[wifi] ground station reachable, time %lu\n", (unsigned long)srv_time);
                 return;
             }
-            Serial.printf("[wifi] server not ready (HTTP %d), retrying\n", code);
+            Serial.printf("[wifi] server not ready (HTTP %d), retrying; server: %s\n", code, RQ_SERVER);
             vTaskDelay(pdMS_TO_TICKS(5000));
         }
         set_status("server unreachable");
