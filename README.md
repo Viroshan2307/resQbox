@@ -75,6 +75,34 @@ OpenStreetMap road between the waypoints and caches it (`resqbox/world/roads_cac
 Offline, an approximate zig-zag path is used and the map says so. Ambulance bases and
 hospitals are mock positions. The older dashboard is still at http://127.0.0.1:8000/classic.
 
+## Put it on a public website (Render, free plan)
+
+The interactive simulation is one Python process (FastAPI + WebSocket), so it runs on any
+host that keeps a Python web service running and supports WebSockets. The repo includes
+a `render.yaml` blueprint for [Render](https://render.com):
+
+1. Push this folder to a GitHub repository.
+2. On Render: **New > Blueprint**, pick the repository, and confirm. Render reads
+   `render.yaml`, installs `requirements.txt` and starts
+   `python -m resqbox.sim --host 0.0.0.0 --port $PORT`.
+3. When the deploy shows **Live**, open the `https://<name>.onrender.com` address.
+
+Without the blueprint, a plain **New > Web Service** works with the same settings:
+build `python -m pip install -r requirements.txt`, start
+`python -m resqbox.sim --host 0.0.0.0 --port $PORT`. A `Procfile` is included for hosts
+that use one.
+
+**Several viewers:** every visitor gets their own simulation. The page adds `?room=<id>`
+to its address; share that full link to let someone watch the same simulation. Rooms
+with nobody watching are dropped after 30 minutes, and at most 25 run at once
+(`RESQBOX_MAX_ROOMS`). `/healthz` reports how many are running.
+
+**Free plan limits:** a free Render service goes to sleep when nobody has used it for a
+while, and the first visit after that takes up to about a minute to wake it. Open the
+site a few minutes before a presentation. Nothing is stored between restarts (each
+simulation lives in memory). Map tiles come from OpenStreetMap and road shapes from the
+public OSRM demo router; both are fine for a demo but are not meant for heavy traffic.
+
 ## Quick start
 
 ```bash
@@ -155,7 +183,7 @@ arriving at the scene) or when any gateway in range has it.
 ## Tests
 
 ```bash
-pytest -q                     # 105 tests: protocol, tamper rejection, detection, links, ground station, API
+pytest -q                     # 108 tests: protocol, tamper rejection, detection, links, ground station, API
 make -C firmware/test         # C encoder vs Python vectors, byte for byte (gcc + OpenSSL headers)
 python scripts/detection_report.py
 python scripts/loss_experiment.py --runs 1000

@@ -1,0 +1,15 @@
+# Render Blueprint: one free web service running the interactive simulation.
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: resqbox
+    runtime: python
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: python -m resqbox.sim --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: RESQBOX_QUIET
+        value: "1"

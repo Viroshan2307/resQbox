@@ -1,7 +1,19 @@
 // resQbox interactive simulation front end. All state comes from the server over /ws/world.
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-const post = (url, body) => fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
+// Each browser gets its own simulation ("room"), kept in the URL so a refresh or a shared link returns to it.
+const ROOM = (() => {
+  const u = new URL(location.href);
+  let r = u.searchParams.get("room");
+  if (!r || !/^[A-Za-z0-9-]{3,24}$/.test(r)) {
+    r = Math.random().toString(36).slice(2, 8);
+    u.searchParams.set("room", r);
+    history.replaceState(null, "", u);
+  }
+  return r;
+})();
+const withRoom = (url) => url + (url.includes("?") ? "&" : "?") + "room=" + encodeURIComponent(ROOM);
+const post = (url, body) => fetch(withRoom(url), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
   .then(async (r) => { if (!r.ok) { const j = await r.json().catch(() => ({})); toast(j.detail || r.statusText); } return r; });
 const ICON = { car: "🚗", bus: "🚌", truck: "🚚", two_wheeler: "🏍️", ambulance: "🚑" };
 let ST = null, W = null, STN = null, map, L_ = {}, markers = {}, ambMarkers = {}, ambPaths = {}, loraCircles = {};
@@ -261,12 +273,13 @@ function drawEnv() {
   if (document.activeElement !== $("#hops")) $("#hops").value = String(W.lora.max_hops);
   if (document.activeElement !== $("#zsize")) $("#zsize").value = W.zone_size;
 }
+$("#roomid").textContent = "your simulation: " + ROOM;
 $("#addveh").onclick = () => post("/api/world/vehicles");
 $("#reset").onclick = () => { dismissed.clear(); Object.values(ambMarkers).concat(Object.values(ambPaths)).forEach((m) => L_.dyn.removeLayer(m)); ambMarkers = {}; ambPaths = {}; post("/api/world/reset"); };
-$("#results").onclick = () => window.open("/api/world/results", "_blank");
+$("#results").onclick = () => window.open(withRoom("/api/world/results"), "_blank");
 
 function connect() {
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/world`);
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/world?room=${encodeURIComponent(ROOM)}`);
   ws.onopen = () => { $("#conn").className = "conn on"; $("#conn").textContent = "live"; };
   ws.onclose = () => { $("#conn").className = "conn off"; $("#conn").textContent = "offline"; setTimeout(connect, 1500); };
   ws.onmessage = (m) => {

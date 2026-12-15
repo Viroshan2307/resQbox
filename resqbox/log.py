@@ -18,6 +18,8 @@ class Log:
         self.name, self.colour = name, colour
 
     def _out(self, msg, colour=None, bold=False):
+        if os.environ.get("RESQBOX_QUIET"):
+            return
         ts = time.strftime("%H:%M:%S")
         print(f"{_c(ts, 'grey')} {_c(f'[{self.name:^11}]', self.colour, True)} {_c(msg, colour, bold) if colour else msg}",
               flush=True)
