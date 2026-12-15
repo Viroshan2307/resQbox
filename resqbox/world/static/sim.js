@@ -184,7 +184,7 @@ function boxHTML(s) {
   const rel = (t) => `+${Math.max(0, t - s.t_crash).toFixed(0)}s`;
   let big, st;
   if (s.state === "countdown") { big = `${Math.ceil(s.remaining)} s`; st = "Crash detected. Press CANCEL if you are OK."; }
-  else if (s.state === "sending") { big = `SOS #${s.retries + 1}`; st = s.volunteers.length ? `Help coming: ${esc(s.volunteers[0])}. Waiting for station confirmation…` : (s.in_network ? "Sending over mobile network + LoRa…" : "No signal: sending over LoRa + satellite…"); }
+  else if (s.state === "sending") { big = `SOS #${s.retries + 1}`; st = s.volunteers.length ? `Help coming: ${esc(s.volunteers[0])}. Waiting for station confirmation…` : (s.hardware ? "Real ESP32 firmware: sending signed packets over Wi-Fi…" : s.in_network ? "Sending over mobile network + LoRa…" : "No signal: sending over LoRa + satellite…"); }
   else if (s.state === "confirmed") {
     big = s.eta_live == null ? `ETA ${s.eta_min} min` : s.eta_live > 0 ? `ETA ${s.eta_live.toFixed(1)} min` : "AMBULANCE HERE";
     st = `Ambulance dispatched. Confirmed via ${esc(s.confirmed_via)}.<div class="sub">Station sent ETA ${s.eta_min} min; the box counts it down (real-world minutes).</div>`; }
@@ -195,7 +195,7 @@ function boxHTML(s) {
   const loraBtn = ["countdown", "sending"].includes(s.state) ? `<button class="mini ${s.lora_off ? "on" : ""}" data-lora="${s.id}:${s.lora_off ? 0 : 1}" title="Simulate a destroyed LoRa antenna on this car">${s.lora_off ? "LoRa OFF (turn on)" : "Turn LoRa off"}</button>` : "";
   const btns = `<div class="row wrap" style="margin-top:8px">${s.state === "countdown" ? `<button class="go" data-cancel="${s.id}">CANCEL (I'm OK)</button><button class="danger" data-now="${s.id}">SEND NOW</button>` : ""}${loraBtn}${s.state === "countdown" || s.state === "not_detected" || s.state === "cancelled" ? "" : `<button class="mini" data-pkt="${s.id}" title="See the exact bytes this box sends to the satellite">📦 View packet</button>`}</div>`;
   if (s.state === "sending" && s.lora_off && !s.in_network && W.sat.blocked) st += `<div class="sub" style="color:#ff9a95">LoRa off and sky blocked: nothing can get out. The box keeps retrying.</div>`;
-  return `<div class="box"><div class="row between"><h3>Black box · ${esc(s.vehicle)}</h3><span class="muted small">${esc(ST.crash_types[s.crash_type])} · ${s.in_network ? "mobile signal" : "NO SIGNAL"}</span></div>
+  return `<div class="box"><div class="row between"><h3>Black box · ${esc(s.vehicle)}</h3><span class="muted small">${esc(ST.crash_types[s.crash_type] || ST.hw_crash_type)} · ${s.hardware ? "Wi-Fi uplink" : s.in_network ? "mobile signal" : "NO SIGNAL"}</span></div>
     <div class="top" style="margin-top:6px"><div class="led ${led}"></div><div class="lcd"><div class="big">${big}</div><div class="st">${st}</div></div>${buzz}</div>${btns}
     <ul class="blog">${s.log.slice().reverse().map(([t, x]) => `<li><span class="t">${rel(t)}</span>${esc(x)}</li>`).join("")}</ul></div>`;
 }

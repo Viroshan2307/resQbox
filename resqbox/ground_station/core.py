@@ -187,9 +187,16 @@ class GroundStation:
         carrier the station-signed confirmation. The carrier broadcasts it over LoRa, so the
         car gets it even when its satellite path is blocked. The carrier cannot forge or alter
         it: it is signed with the crashed box's own key."""
-        if not (path.startswith("relay") or path.startswith("gateway")):
+        if not (path.startswith("relay") or path.startswith("gateway") or path.startswith("wifi")):
             return {}
         alert = self.db.alert(aid)
+        if path.startswith("wifi"):
+            # a box that reached us directly (Wi-Fi / mobile data): the confirmation goes back in the reply
+            note = (f"Confirmation returned to the box in the reply to its {path.split(':')[0]} upload "
+                    f"(\"received, ambulance dispatched, ETA {alert['eta_min']} min\")")
+            if not self.db.one("SELECT id FROM events WHERE alert_id=? AND kind='ack' AND text=?", aid, note):
+                self.db.event(aid, "ack", note)
+            return {"ack_hex": self._ack_bytes(alert).hex()}
         carriers = {e["text"] for e in self.db.all("SELECT text FROM events WHERE alert_id=? AND kind='ack'", aid)}
         note = (f"Confirmation handed to {path} to broadcast back to the vehicle over LoRa "
                 f"(\"received, ambulance dispatched, ETA {alert['eta_min']} min\")")
