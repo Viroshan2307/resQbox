@@ -200,13 +200,13 @@
     ],
     [
       "gps1:TX",
-      "esp:34",
+      "esp:16",
       "orange",
       []
     ],
     [
       "gps1:RX",
-      "esp:12",
+      "esp:17",
       "purple",
       []
     ],
