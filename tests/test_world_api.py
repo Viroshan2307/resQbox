@@ -48,3 +48,28 @@ def test_roads_must_match_the_region():
         far = [[20.0, 80.0], [20.05, 80.05]]
         r = c.post("/api/world/roads?room=xyz", json={"routes": {"R1": far, "R2": far}})
         assert r.status_code == 400
+
+
+def test_move_hold_and_packet_viewer():
+    with TestClient(create_world_app(seed=1)) as c:
+        w = c.get("/api/world").json()["world"]
+        user = next(v for v in w["vehicles"] if v["is_user"])
+        zone = c.get("/api/world").json()["static"]["zones"][0]
+        # move the car into the middle of a no-network zone
+        pts = zone["polygon"] if isinstance(zone, dict) else zone
+        lat = sum(p[0] for p in pts) / len(pts)
+        lon = sum(p[1] for p in pts) / len(pts)
+        r = c.post(f"/api/world/vehicle/{user['id']}/move", json={"lat": lat, "lon": lon})
+        assert r.status_code == 200
+        assert c.post(f"/api/world/vehicle/{user['id']}/hold", json={"held": True}).json()["held"] is True
+        w = c.get("/api/world").json()["world"]
+        me = next(v for v in w["vehicles"] if v["is_user"])
+        assert me["held"] and abs(me["lat"] - r.json()["lat"]) < 1e-9
+        sid = c.post("/api/world/crash", json={"vehicle_id": user["id"], "crash_type": "impact"}).json()["session_id"]
+        c.post(f"/api/world/session/{sid}/send_now")
+        p = c.get(f"/api/world/session/{sid}/packets").json()
+        assert p["alert"]["size"] == 30 and p["report"]["size"] == 33
+        assert p["alert"]["fields"][-1]["name"] == "tag" and sum(f["size"] for f in p["alert"]["fields"]) == 30
+        assert p["transmissions"] and p["transmissions"][0]["retry"] == 0
+        # a crashed car can't be moved
+        assert c.post(f"/api/world/vehicle/{user['id']}/move", json={"lat": lat, "lon": lon}).status_code == 400

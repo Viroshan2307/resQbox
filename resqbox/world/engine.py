@@ -24,7 +24,7 @@ from ..ground_station import dispatch
 from ..ground_station.core import GroundStation
 from ..ground_station.store import Store
 from ..lora_air import time_on_air
-from ..protocol import (Ack, AckStatus, CrashFlags, FlashAlert, FullReport, IntegrityError, PacketType,
+from ..protocol import (explain, Ack, AckStatus, CrashFlags, FlashAlert, FullReport, IntegrityError, PacketType,
                         VehicleType, decode, demo_key, flag_names, peek_header)
 from ..satsim import SatChannel
 from ..sensors import frontal_crash, pothole, rollover, two_wheeler_fall
@@ -85,6 +85,7 @@ class Vehicle:
     in_network: bool = True
     relayed: dict = field(default_factory=dict)        # message key -> last relay time
     relays_done: int = 0
+    held: bool = False              # user parked it here with "Hold my car" (it stays put)
 
 
 @dataclass
@@ -113,7 +114,11 @@ class Session:
     t_station: float | None = None
     t_confirmed: float | None = None
     confirmed_via: str | None = None
-    uploaded_by: str | None = None      # vehicle that carried the alert out and uploaded it over mobile network
+    uploaded_by: str | None = None
+    last_alert: bytes = b""             # exact bytes of the latest transmission (for the packet viewer)
+    last_report: bytes = b""
+    ack_raw: bytes = b""
+    tx_log: list = field(default_factory=list)   # (t, retry, path, satellite fate) per transmission      # vehicle that carried the alert out and uploaded it over mobile network
     eta_min: int | None = None
     volunteers: list = field(default_factory=list)
     log: list = field(default_factory=list)
@@ -351,6 +356,8 @@ class World:
                     v.state = "on_scene"
                     self._feed("volunteer", f"{v.name} reached the crash scene")
                 continue
+            if v.held:
+                continue
             r = self.net.routes[v.pos.route]
             s = v.pos.s + v.direction * km(v)
             if s >= r.length or s <= 0:
@@ -368,6 +375,40 @@ class World:
                 v._was_online = v.in_network
                 if v.in_network:
                     self.gs.db.x("UPDATE volunteers SET lat=?, lon=?, last_seen=? WHERE id=?", v.lat, v.lon, self.t, v.id)
+
+    # ------------------------------------------------------------ user controls
+    def move_vehicle(self, vehicle_id: int, lat: float, lon: float) -> dict:
+        """Put a vehicle at the nearest point on the road to (lat, lon)."""
+        v = self.vehicles.get(vehicle_id)
+        if v is None:
+            raise ValueError("unknown vehicle")
+        if v.state != "driving":
+            raise ValueError(f"{v.name} can't be moved while it is {v.state.replace('_', ' ')}")
+        v.pos = self.net.locate(lat, lon)
+        self._update_vehicle_geo()
+        where = "inside a NO-NETWORK zone" if not v.in_network else "with mobile signal"
+        self._feed("info", f"{v.name} moved on the map ({where})")
+        return {"lat": v.lat, "lon": v.lon, "in_network": v.in_network}
+
+    def hold_vehicle(self, vehicle_id: int, held: bool):
+        v = self.vehicles.get(vehicle_id)
+        if v is None:
+            raise ValueError("unknown vehicle")
+        v.held = bool(held)
+        self._feed("info", f"{v.name} {'is held where it is' if v.held else 'drives on'}")
+
+    def packets(self, sid: int) -> dict:
+        """The exact bytes the crashed box is sending, field by field."""
+        s = self.sessions.get(sid)
+        if s is None:
+            raise ValueError("unknown crash")
+        def pk(raw):
+            return {"size": len(raw), "hex": raw.hex(" "), "fields": explain(raw)} if raw else None
+        return {"session_id": s.id, "vehicle": self.vehicles[s.vehicle_id].name if s.vehicle_id in self.vehicles else "?",
+                "state": s.state, "path": "mobile network" if s.in_network else "satellite + LoRa",
+                "alert": pk(s.last_alert), "report": pk(s.last_report), "ack": pk(s.ack_raw),
+                "transmissions": [{"t": round(t - s.t_crash, 1), "retry": r, "path": p, "fate": f}
+                                  for t, r, p, f in s.tx_log]}
 
     # ------------------------------------------------------------ crash
     def crash(self, vehicle_id: int, crash_type: str) -> Session:
@@ -480,21 +521,28 @@ class World:
             via = "mobile network"
         else:
             via = "satellite"
+            fates = []
             for raw in (alert, report):
                 self.sat_stats["up_sent"] += 1
                 wait = self.sat.wait_for_pass(self.t)
                 d = self.sat.transmit(len(raw), self.t)
                 if d is None:
                     self.sat_stats["up_lost"] += 1
+                    fates.append("blocked" if self.sat.blocked else "lost")
                 else:
                     if wait > 0:
                         self.sat_stats["waited_for_pass"] += 1
                     self._at(d, "station_rx", raw=raw, path="satellite")
+                    fates.append(f"arrives in {d:.0f} s")
             wait = self.sat.wait_for_pass(self.t)
             if self.sat.blocked:
                 via = "satellite (BLOCKED)"
             elif wait > 0:
                 via = f"satellite (queued, next pass in {wait:.0f} s)"
+        s.last_alert, s.last_report = alert, report
+        fate = ("alert " + fates[0] + ", report " + fates[1]) if not s.in_network else "sent over mobile network"
+        s.tx_log.append((self.t, s.retries, "mobile network" if s.in_network else "satellite", fate))
+        del s.tx_log[:-12]
         tag = "Alert sent" if s.retries == 0 else f"Resend #{s.retries}"
         lora = "LoRa OFF" if s.lora_off else f"LoRa heard directly by {heard} vehicle(s) within {self.lora_range_km:g} km"
         self._blog(s, f"{tag}: {lora}; {via}")
@@ -679,6 +727,7 @@ class World:
         if ack.status != AckStatus.DISPATCHED or s.state != "sending":
             return
         s.state, s.t_confirmed, s.eta_min = "confirmed", self.t, ack.eta_min
+        s.ack_raw = raw
         s.confirmed_via = "satellite" if via == "satellite" else (
             "mobile network" if via == "mobile network" else (
                 f"LoRa relay (uploaded by {s.uploaded_by})" if s.uploaded_by else "LoRa relay"))
@@ -814,7 +863,7 @@ class World:
             "user_in_network": user.in_network if user else True,
             "vehicles": [{"id": v.id, "name": v.name, "kind": v.kind, "lat": v.lat, "lon": v.lon,
                           "heading": v.heading, "state": v.state, "in_network": v.in_network, "is_user": v.is_user,
-                          "speed": v.speed_kmh, "carrying": len(v.carry), "relaying": len(v.confirmations)}
+                          "speed": v.speed_kmh, "held": v.held, "carrying": len(v.carry), "relaying": len(v.confirmations)}
                          for v in self.vehicles.values()],
             "sessions": [{**{k: getattr(s, k) for k in (
                 "id", "vehicle_id", "crash_type", "t_crash", "lat", "lon", "in_network", "peak_g", "tilt", "state",

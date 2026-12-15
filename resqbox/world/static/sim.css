@@ -91,3 +91,21 @@ details summary { cursor:pointer; color:var(--muted); font-size:12px; } pre { ba
 .dev .info div { margin:1px 0; }
 .lcd .sub { font-size:11px; color:#5fbf7a; }
 button.mini { padding:2px 8px; font-size:12px; }
+
+/* move my car */
+#map.moving { cursor:crosshair; } #movebtn.on { background:var(--blue); border-color:var(--blue); color:#0e1116; }
+.veh.held::after { content:"⏸"; position:absolute; right:-8px; top:-8px; font-size:11px; }
+.vwrap { position:relative; }
+/* packet viewer */
+.modal { position:fixed; inset:0; background:#000a; z-index:3000; display:flex; align-items:flex-start; justify-content:center; padding:40px 16px; overflow:auto; }
+.modal.hidden { display:none; }
+.mbox { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px 18px; width:min(920px,100%); }
+.mbox h2 { margin:0; } .mbox h3 { margin:16px 0 6px; font-size:15px; }
+.bytes { display:flex; flex-wrap:wrap; gap:3px; font:12px ui-monospace,Consolas,monospace; margin:6px 0 8px; }
+.bytes span { padding:3px 4px; border-radius:4px; color:#0e1116; font-weight:600; }
+.ptab { width:100%; border-collapse:collapse; font-size:12.5px; }
+.ptab td, .ptab th { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; vertical-align:top; }
+.ptab th { color:var(--muted); font-weight:500; } .ptab td.hex { font-family:ui-monospace,Consolas,monospace; white-space:nowrap; }
+.ptab i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:6px; vertical-align:middle; }
+.txlog { font-size:12.5px; margin:4px 0 0; padding-left:18px; }
+.leaflet-interactive:focus, .leaflet-container path:focus { outline:none; }

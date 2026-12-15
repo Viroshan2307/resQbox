@@ -75,7 +75,7 @@ async function fetchRealRoads() {
 }
 
 function vehIcon(v) {
-  const cls = ["veh", v.is_user ? "user" : "", v.state, v.carrying ? "carry" : ""].join(" ");
+  const cls = ["veh", v.is_user ? "user" : "", v.state, v.carrying ? "carry" : "", v.held ? "held" : ""].join(" ");
   return L.divIcon({ className: "", html: `<div class="vwrap"><div class="${cls}">${ICON[v.kind] || "🚗"}</div></div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
 }
 
@@ -83,12 +83,17 @@ function drawWorld() {
   const seen = new Set();
   W.vehicles.forEach((v) => {
     seen.add(v.id);
-    const key = [v.state, v.is_user, v.carrying > 0, v.kind].join("|");
+    const key = [v.state, v.is_user, v.carrying > 0, v.kind, v.held].join("|");
     let m = markers[v.id];
     if (!m) {
-      m = markers[v.id] = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.is_user ? 900 : 500 }).addTo(L_.dyn);
-      m.on("click", () => { $("#cveh").value = v.id; });
-    } else m.setLatLng([v.lat, v.lon]);
+      m = markers[v.id] = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.is_user ? 900 : 500, draggable: !!v.is_user }).addTo(L_.dyn);
+      m.on("click", () => { $("#cveh").value = v.id; drawMoveCtl(); });
+      if (v.is_user) {
+        m.on("dragstart", () => { m._drag = true; });
+        m.on("dragend", async () => { const p = m.getLatLng(); await moveVehicle(v.id, p.lat, p.lng); m._drag = false; });
+      }
+    } else if (!m._drag) m.setLatLng([v.lat, v.lon]);
+    if (v.is_user && m.dragging) { if (v.state === "driving") m.dragging.enable(); else m.dragging.disable(); }
     if (m._k !== key) { m.setIcon(vehIcon(v)); m._k = key; }
     m.bindTooltip(`${esc(v.name)}<br>${v.state}${v.state === "driving" ? `, ${Math.round(v.speed)} km/h` : ""}<br>${v.in_network ? "mobile signal" : "<b>no mobile signal</b>"}${v.carrying ? "<br>carrying an alert copy" : ""}${v.relaying ? "<br>broadcasting station confirmation" : ""}`);
   });
@@ -167,6 +172,8 @@ document.addEventListener("click", (e) => {
   if (lo) { const [sid, off] = lo.dataset.lora.split(":"); post(`/api/world/session/${sid}/lora`, { off: off === "1" }); return; }
   const n = e.target.closest("[data-now]");
   if (n) { post(`/api/world/session/${n.dataset.now}/send_now`); return; }
+  const pk = e.target.closest("[data-pkt]");
+  if (pk) { openPackets(+pk.dataset.pkt); return; }
   const r = e.target.closest("[data-resolve]");
   if (r) post(`/api/alerts/${r.dataset.resolve}/resolve`);
 });
@@ -186,7 +193,7 @@ function boxHTML(s) {
   else { big = "BEACON"; st = "Battery floor: retries stopped."; }
   const buzz = ["countdown", "sending"].includes(s.state) ? `<span class="buzz on">♪ BEEP</span>` : s.state === "confirmed" ? `<span class="buzz">♪ tone</span>` : "";
   const loraBtn = ["countdown", "sending"].includes(s.state) ? `<button class="mini ${s.lora_off ? "on" : ""}" data-lora="${s.id}:${s.lora_off ? 0 : 1}" title="Simulate a destroyed LoRa antenna on this car">${s.lora_off ? "LoRa OFF (turn on)" : "Turn LoRa off"}</button>` : "";
-  const btns = `<div class="row wrap" style="margin-top:8px">${s.state === "countdown" ? `<button class="go" data-cancel="${s.id}">CANCEL (I'm OK)</button><button class="danger" data-now="${s.id}">SEND NOW</button>` : ""}${loraBtn}</div>`;
+  const btns = `<div class="row wrap" style="margin-top:8px">${s.state === "countdown" ? `<button class="go" data-cancel="${s.id}">CANCEL (I'm OK)</button><button class="danger" data-now="${s.id}">SEND NOW</button>` : ""}${loraBtn}${s.state === "countdown" || s.state === "not_detected" || s.state === "cancelled" ? "" : `<button class="mini" data-pkt="${s.id}" title="See the exact bytes this box sends to the satellite">📦 View packet</button>`}</div>`;
   if (s.state === "sending" && s.lora_off && !s.in_network && W.sat.blocked) st += `<div class="sub" style="color:#ff9a95">LoRa off and sky blocked: nothing can get out. The box keeps retrying.</div>`;
   return `<div class="box"><div class="row between"><h3>Black box · ${esc(s.vehicle)}</h3><span class="muted small">${esc(ST.crash_types[s.crash_type])} · ${s.in_network ? "mobile signal" : "NO SIGNAL"}</span></div>
     <div class="top" style="margin-top:6px"><div class="led ${led}"></div><div class="lcd"><div class="big">${big}</div><div class="st">${st}</div></div>${buzz}</div>${btns}
@@ -291,8 +298,68 @@ function connect() {
     else if (msg.type === "world" && ST) {
       W = msg.data;
       $("#speed").value = String(W.speedup);
-      drawWorld(); drawPopups(); drawBoxes(); drawSat(); drawEnv(); drawFeed(); drawStation();
+      drawWorld(); drawPopups(); drawBoxes(); drawSat(); drawEnv(); drawFeed(); drawStation(); drawMoveCtl();
     }
   };
 }
+// ---------------------------------------------------------------- move my car
+let moveMode = false;
+async function moveVehicle(vid, lat, lon) {
+  const r = await post(`/api/world/vehicle/${vid}/move`, { lat, lon });
+  if (r.ok) await post(`/api/world/vehicle/${vid}/hold`, { held: true });
+}
+function selectedVehicle() { return W && W.vehicles.find((v) => v.id === +$("#cveh").value); }
+function drawMoveCtl() {
+  const v = selectedVehicle();
+  $("#holdbtn").textContent = v && v.held ? "▶ Drive on" : "⏸ Hold here";
+  $("#holdbtn").disabled = !v;
+  $("#movebtn").classList.toggle("on", moveMode);
+  $("#map").classList.toggle("moving", moveMode);
+  $("#movehint").textContent = moveMode ? `Click on the map to place ${v ? v.name : "the vehicle"} (nearest road).` : "You can also drag your car (★) on the map.";
+}
+$("#movebtn").onclick = () => { moveMode = !moveMode; drawMoveCtl(); };
+$("#holdbtn").onclick = () => { const v = selectedVehicle(); if (v) post(`/api/world/vehicle/${v.id}/hold`, { held: !v.held }); };
+$("#cveh").addEventListener("change", drawMoveCtl);
+
+// ---------------------------------------------------------------- packet viewer
+const FCOL = { type: "#79c0ff", device_id: "#79c0ff", msg_id: "#79c0ff", time: "#79c0ff", tag: "#7ee787",
+  seq: "#d2a8ff", retry: "#d2a8ff", responder_id: "#d2a8ff", flags: "#f5c96b", status: "#f5c96b", eta_min: "#f5c96b",
+  vehicle_type: "#f5c96b", occupants: "#f5c96b", hazardous_cargo: "#f5c96b", battery_pct: "#f5c96b" };
+const fcol = (n) => FCOL[n] || "#ffa198";
+let pktSid = null, pktTimer = null;
+function packetHTML(title, note, p) {
+  if (!p) return "";
+  const chips = p.fields.map((f) => f.hex.split(" ").map((b) => `<span style="background:${fcol(f.name)}" title="${esc(f.label)}">${b}</span>`).join("")).join("");
+  const rows = p.fields.map((f) => `<tr><td>${f.offset}${f.size > 1 ? `–${f.offset + f.size - 1}` : ""}</td><td><i style="background:${fcol(f.name)}"></i>${esc(f.label)}</td><td class="hex">${esc(f.hex)}</td><td>${esc(f.value)}</td></tr>`).join("");
+  return `<h3>${title} · ${p.size} bytes</h3><div class="muted small">${note}</div><div class="bytes">${chips}</div>
+    <table class="ptab"><tr><th>bytes</th><th>field</th><th>hex</th><th>meaning</th></tr>${rows}</table>`;
+}
+async function refreshPackets() {
+  if (pktSid == null) return;
+  const r = await fetch(withRoom(`/api/world/session/${pktSid}/packets`));
+  if (!r.ok) { $("#pktbody").innerHTML = `<p class="muted">No packet yet.</p>`; return; }
+  const d = await r.json();
+  $("#pkttitle").textContent = `Packets from ${d.vehicle}`;
+  const tx = d.transmissions.slice().reverse().map((t) => `<li>+${t.t}s · ${t.retry === 0 ? "first send" : "resend #" + t.retry} · ${esc(t.path)}: ${esc(t.fate)}</li>`).join("");
+  setHTML($("#pktbody"), `<p class="muted small">Exactly what the black box puts on the air (${esc(d.path)}). Big-endian binary; the 8-byte tag at the end is an HMAC-SHA256 made with this box's key, so the station rejects anything forged or changed. The same bytes go out over LoRa. Satellite link: <b>simulated</b>.</p>
+    ${packetHTML("⚡ Flash alert", "sent first, on every attempt", d.alert)}
+    ${packetHTML("📋 Full report", "sent right after the alert, same message ID", d.report)}
+    ${d.ack ? packetHTML("✅ Station confirmation received", "signed with this box's key: this is what stopped the resends", d.ack) : ""}
+    <h3>Transmissions (${d.transmissions.length})</h3><ul class="txlog">${tx || "<li>none yet</li>"}</ul>`);
+}
+function openPackets(sid) {
+  pktSid = sid; $("#pktmodal").classList.remove("hidden"); $("#pktbody")._h = null; refreshPackets();
+  clearInterval(pktTimer); pktTimer = setInterval(refreshPackets, 1000);
+}
+function closePackets() { pktSid = null; clearInterval(pktTimer); $("#pktmodal").classList.add("hidden"); }
+$("#pktclose").onclick = closePackets;
+$("#pktmodal").addEventListener("click", (e) => { if (e.target.id === "pktmodal") closePackets(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePackets(); });
+
 initMap(); connect();
+map.on("click", (e) => {
+  if (!moveMode) return;
+  const v = selectedVehicle();
+  moveMode = false; drawMoveCtl();
+  if (v) moveVehicle(v.id, e.latlng.lat, e.latlng.lng);
+});

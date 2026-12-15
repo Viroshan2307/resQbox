@@ -229,3 +229,52 @@ def demo_key(device_id: int) -> bytes:
     """Deterministic per-device key for the prototype ONLY.
     Real devices get a random 32-byte key provisioned at the factory."""
     return hashlib.sha256(b"resqbox-demo-key:" + device_id.to_bytes(4, "big")).digest()
+
+
+# ---------------------------------------------------------------- byte-level breakdown
+_HEADER_FIELDS = [("type", 1, "packet type"), ("device_id", 4, "device ID"),
+                  ("msg_id", 2, "message ID"), ("time", 4, "unix time")]
+_BODY_FIELDS = {
+    PacketType.ALERT: [("lat_e7", 4, "latitude ×10⁷"), ("lon_e7", 4, "longitude ×10⁷"), ("flags", 1, "crash flags"),
+                       ("seq", 1, "sequence"), ("retry", 1, "retry count")],
+    PacketType.REPORT: [("peak_g_x100", 2, "peak g ×100"), ("speed_before_x10", 2, "speed before ×10 (km/h)"),
+                        ("tilt_deg", 1, "tilt (°)"), ("vehicle_type", 1, "vehicle type"), ("occupants", 1, "occupants"),
+                        ("hazardous_cargo", 1, "hazardous cargo"), ("battery_pct", 1, "battery %"),
+                        ("min_speed_after", 1, "speed after (km/h)"), ("detect_ms", 2, "detection time (ms)"),
+                        ("seq", 1, "sequence"), ("retry", 1, "retry count")],
+    PacketType.ACK: [("status", 1, "status"), ("eta_min", 1, "ETA (min)"), ("responder_id", 4, "responder ID")],
+}
+
+
+def explain(raw: bytes) -> list[dict]:
+    """Split a packet into its fields, for showing exactly what goes over the air:
+    [{"name", "label", "offset", "size", "hex", "value"}...]. The last entry is the HMAC tag."""
+    ptype = PacketType(raw[0])
+    out, off = [], 0
+    for name, size, label in _HEADER_FIELDS + _BODY_FIELDS[ptype]:
+        chunk = raw[off:off + size]
+        val = int.from_bytes(chunk, "big", signed=name in ("lat_e7", "lon_e7"))
+        shown: object = val
+        if name == "type":
+            shown = ptype.name
+        elif name in ("device_id", "responder_id"):
+            shown = f"{val:08X}"
+        elif name in ("lat_e7", "lon_e7"):
+            shown = f"{val / 1e7:.7f}°"
+        elif name == "flags":
+            shown = ", ".join(flag_names(CrashFlags(val))) or "none"
+        elif name == "peak_g_x100":
+            shown = f"{val / 100:.2f} g"
+        elif name == "speed_before_x10":
+            shown = f"{val / 10:.1f} km/h"
+        elif name == "vehicle_type":
+            shown = VehicleType(val).name.lower() if val in VehicleType._value2member_map_ else val
+        elif name == "hazardous_cargo":
+            shown = "yes" if val else "no"
+        elif name == "status":
+            shown = AckStatus(val).name.lower() if val in AckStatus._value2member_map_ else val
+        out.append({"name": name, "label": label, "offset": off, "size": size, "hex": chunk.hex(" "), "value": shown})
+        off += size
+    out.append({"name": "tag", "label": "HMAC-SHA256 tag (8 B)", "offset": off, "size": len(raw) - off,
+                "hex": raw[off:].hex(" "), "value": "signed with the box's key"})
+    return out

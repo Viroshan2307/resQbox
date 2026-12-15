@@ -42,6 +42,11 @@
         <select id="ctype"></select>
         <button id="crashbtn" class="danger">Simulate crash</button>
       </div>
+      <div class="row wrap" style="margin-top:8px">
+        <button id="movebtn" title="Then click anywhere on the map: the vehicle jumps to the nearest road there">📍 Move on map</button>
+        <button id="holdbtn" title="Keep the vehicle where it is, or let it drive on">⏸ Hold here</button>
+        <span class="muted small" id="movehint" style="margin:0">You can also drag your car (★) on the map.</span>
+      </div>
       <p class="muted small">Pick any vehicle to run several crashes at once. The crash is checked by the real detection code first.</p>
     </div>
     <div class="card">
@@ -71,6 +76,7 @@
     <div class="card"><h2>Live feed</h2><ul id="feed" class="feed"></ul></div>
   </aside>
 </main>
+<div id="pktmodal" class="modal hidden"><div class="mbox"><div class="row between"><h2 id="pkttitle">Packet sent to the satellite</h2><button id="pktclose">✕ Close</button></div><div id="pktbody"></div></div></div>
 <script src="/static/vendor/leaflet/leaflet.js"></script>
 <script src="/static/world/sim.js"></script>
 </body>

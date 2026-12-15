@@ -36,6 +36,7 @@
 
 | | |
 |---|---|
+| **Team** | Favela: Ranjith G, Viroshan S, Muzammil Sahul, Lakshith A |
 | **Hackathon** | IIT Madras Road Safety Innovation Challenge & Hackathon 2027 (CoERS, IIT Madras) |
 | **Theme** | Theme 3: Emergency Care, post-crash response |
 | **Road users** | Car, bus, truck and two-wheeler occupants on hill, forest, border and remote highway roads |
@@ -216,6 +217,8 @@ The simulation puts the whole system on a live map of the **Kolli Hills ghat roa
 | 🚑 **Ground station** | Signature check, merged copies, mock 112 / 108 / 1033 hand-off, nearest ambulance animated on the map with a live ETA, hospital choice, dispatcher flag. |
 | ⏳ **Minutes saved & golden hour** | Time to alert with resQbox vs. a "without resQbox" estimate (someone finds the crash, drives to a signal, calls 108). The assumptions are shown on screen. |
 | 🚗 **Vehicles** | 2 to 12 other vehicles (buses, vans, lorries, cabs, two-wheelers). |
+| 📍 **Move your car** | Drag your car, or press *Move on map* and click anywhere: it jumps to the nearest road there and holds, so you can crash it exactly where you want. *Drive on* releases it. |
+| 📦 **View packet** | On any black box: the exact 30-byte alert and 33-byte report it puts on the air, byte by byte (hex, field, meaning), plus the station's signed confirmation and every transmission attempt. |
 | 📄 **Results / Reset** | One-page Markdown summary of the run; clear everything and start again. |
 
 ### A two-minute walkthrough
@@ -456,14 +459,14 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 - [ ] Public-key signatures so volunteer units can verify alerts
 - [ ] Integration pilot with a 108 / 1033 control room
 
-## 👥 Team
+## 👥 Team Favela
 
-| Name | Role |
-|---|---|
-| VIROSHAN | Idea, system design, software prototype |
-| *to be added* | Firmware and sensors |
-| *to be added* | Radio and volunteer node |
-| *to be added* | Testing, video and pitch |
+| Member |
+|---|
+| Ranjith G |
+| Viroshan S |
+| Muzammil Sahul |
+| Lakshith A |
 
 ## 📚 Credits and sources
 

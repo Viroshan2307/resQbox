@@ -37,6 +37,15 @@ class CrashBody(BaseModel):
     crash_type: str
 
 
+class MoveBody(BaseModel):
+    lat: float
+    lon: float
+
+
+class HoldBody(BaseModel):
+    held: bool
+
+
 class AnswerBody(BaseModel):
     accept: bool
 
@@ -180,6 +189,19 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
     async def lora_off(sid: int, b: OffBody, world: World = WD):
         guard(world.set_lora_off, sid, b.off)
         return {"ok": True, "lora_off": b.off}
+
+    @app.post("/api/world/vehicle/{vid}/move")
+    async def move_vehicle(vid: int, b: MoveBody, world: World = WD):
+        return guard(world.move_vehicle, vid, b.lat, b.lon)
+
+    @app.post("/api/world/vehicle/{vid}/hold")
+    async def hold_vehicle(vid: int, b: HoldBody, world: World = WD):
+        guard(world.hold_vehicle, vid, b.held)
+        return {"ok": True, "held": b.held}
+
+    @app.get("/api/world/session/{sid}/packets")
+    async def session_packets(sid: int, world: World = WD):
+        return guard(world.packets, sid)
 
     @app.post("/api/world/lora")
     async def lora(b: LoraBody, world: World = WD):
