@@ -406,6 +406,7 @@ void loop() {
     }
 
     leds_and_buzzer(t);
-    if (millis() >= next_draw_ms) { next_draw_ms = millis() + 200; draw(t); }
+    // 4 screen updates a second; none while the radio is in a TLS handshake (see radio.h)
+    if (millis() >= next_draw_ms && !rq_net_busy) { next_draw_ms = millis() + 250; draw(t); }
     delay(1);
 }
