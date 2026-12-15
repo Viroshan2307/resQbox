@@ -25,7 +25,9 @@
 #include "resqbox_protocol.h"
 #include "detector.h"
 #include "radio.h"
-#if RQ_USE_WIFI
+#if RQ_USE_WIFI && RQ_WIFI_VIA_MQTT
+#include "radio_mqtt.h"
+#elif RQ_USE_WIFI
 #include "radio_wifi.h"
 #endif
 #if RQ_USE_LORA
@@ -58,7 +60,9 @@ HardwareSerial GPSSerial(2);
 
 RqRadio *radios[2];
 int n_radios = 0;
-#if RQ_USE_WIFI
+#if RQ_USE_WIFI && RQ_WIFI_VIA_MQTT
+RqMqttUplink wifi_radio;
+#elif RQ_USE_WIFI
 RqWifiUplink wifi_radio;
 #endif
 #if RQ_USE_LORA

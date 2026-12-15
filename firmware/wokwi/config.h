@@ -23,6 +23,12 @@
 #define RQ_WIFI_CHANNEL     6                      // Wokwi-GUEST is on channel 6 (faster connect)
 // Ground station. The live site, or your PC on the same network: "http://192.168.1.20:8000"
 #define RQ_SERVER           "https://resqbox-yt5s.onrender.com"
+// How the Wi-Fi radio reaches the ground station:
+//   1 = MQTT via a public broker (works from Wokwi, whose gateway the hosting edge refuses for HTTPS)
+//   0 = HTTPS POST to RQ_SERVER/api/device/uplink (a real board on normal Wi-Fi)
+#define RQ_WIFI_VIA_MQTT    1
+#define RQ_MQTT_HOST        "broker.hivemq.com"
+#define RQ_MQTT_PORT        1883
 // Simulation room to show the crash in: open RQ_SERVER + "/?room=" RQ_ROOM in a browser.
 #define RQ_ROOM             "wokwi"
 

@@ -3,3 +3,4 @@ TinyGPSPlus
 Adafruit SSD1306
 Adafruit GFX Library
 Adafruit BusIO
+PubSubClient
