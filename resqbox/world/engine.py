@@ -113,6 +113,7 @@ class Session:
     t_station: float | None = None
     t_confirmed: float | None = None
     confirmed_via: str | None = None
+    uploaded_by: str | None = None      # vehicle that carried the alert out and uploaded it over mobile network
     eta_min: int | None = None
     volunteers: list = field(default_factory=list)
     log: list = field(default_factory=list)
@@ -634,13 +635,20 @@ class World:
             if s.t_station is None:
                 s.t_station = self.t
                 s.alert_id = res.get("alert_id")
-                self._feed("station", f"Ground station received the alert via {path.split(':')[0]} "
+                how = path.split(':')[0]
+                if carrier is not None and carrier in self.vehicles:
+                    how = f"mobile network, uploaded by {self.vehicles[carrier].name}"
+                self._feed("station", f"Ground station received the alert via {how} "
                                       f"{self.t - s.t_crash:.0f} s after the crash")
         if carrier is not None and res.get("ack_hex"):
             v = self.vehicles.get(carrier)
             if v is not None:
                 ack = bytes.fromhex(res["ack_hex"])
                 _, d2, m2, _ = peek_header(ack)
+                s3 = self._session_by(d2, m2)
+                if s3 is not None and s3.uploaded_by is None:
+                    s3.uploaded_by = v.name
+                    self._blog(s3, f"Alert uploaded to the ground station over mobile network by {v.name}")
                 if (d2, m2) not in v.confirmations:
                     v.confirmations[(d2, m2)] = (ack, self.t + CONFIRM_REPEAT_FOR_S, self.t)
                     self._feed("relay", f"{v.name} got the station's confirmation and broadcasts it over LoRa")
@@ -672,7 +680,8 @@ class World:
             return
         s.state, s.t_confirmed, s.eta_min = "confirmed", self.t, ack.eta_min
         s.confirmed_via = "satellite" if via == "satellite" else (
-            "mobile network" if via == "mobile network" else "LoRa relay (carried by a volunteer)")
+            "mobile network" if via == "mobile network" else (
+                f"LoRa relay (uploaded by {s.uploaded_by})" if s.uploaded_by else "LoRa relay"))
         self._blog(s, f"GREEN LED + tone: station confirmed via {s.confirmed_via}. "
                       f"Ambulance dispatched, ETA {ack.eta_min} min. Resending stopped.")
         self._feed("confirm", f"{self.vehicles[s.vehicle_id].name} got the station's confirmation "
@@ -810,7 +819,7 @@ class World:
             "sessions": [{**{k: getattr(s, k) for k in (
                 "id", "vehicle_id", "crash_type", "t_crash", "lat", "lon", "in_network", "peak_g", "tilt", "state",
                 "window_end", "msg_id", "retries", "t_sent", "t_station", "t_confirmed", "confirmed_via", "eta_min",
-                "alert_id")},
+                "alert_id", "uploaded_by")},
                           "vehicle": self.vehicles[s.vehicle_id].name if s.vehicle_id in self.vehicles else "?",
                           "flags": flag_names(s.flags), "volunteers": [self.vehicles[x].name for x in s.volunteers
                                                                        if x in self.vehicles],

@@ -217,12 +217,14 @@ function drawStation() {
     const amb = s && W.ambulances.find((x) => x.session_id === s.id);
     const chip = a.resolved_at ? ["grey", "CLOSED"] : a.escalated_at && !a.volunteer_id ? ["red", "DISPATCHER NEEDED"] : a.volunteer_id ? ["green", "VOLUNTEER COMING"] : ["amber", "AMBULANCE DISPATCHED"];
     const paths = [...new Set(a.receptions.map((r) => r.path.split(":")[0]))].join(", ");
+    const uploaders = [...new Set(a.receptions.filter((r) => r.path.startsWith("relay:")).map((r) => r.path.slice(6)))];
     const vol = a.volunteer_id && a.ranked_volunteers.find((v) => v.id === a.volunteer_id);
     return `<div class="card"><div class="row between"><h3>Ground station · alert #${a.id}</h3><span class="chip ${chip[0]}">${chip[1]}</span></div>
       <div class="muted small">${esc(a.device_label)} · ${esc(a.flags.join(" + "))} · severity hint: <b>${a.severity || "?"}</b> · signature verified ✔</div>
       ${a.escalated_at && !a.volunteer_id && !a.resolved_at ? `<div class="esc">⚠ No volunteer has accepted: flagged to a human dispatcher</div>` : ""}
       <div class="facts">
         <div><span>received via</span><b>${esc(paths)}</b></div>
+        ${uploaders.length ? `<div class="wide"><span>uploaded over mobile network by</span><b>${esc(uploaders.join(", "))}</b></div>` : ""}
         <div><span>ambulance</span><b>${amb ? (amb.state === "to_scene" ? `ETA ${amb.eta_min} min` : amb.state.replace("_", " ")) : "–"}</b></div>
         <div><span>volunteer</span><b>${vol ? esc(vol.name.split(" ").slice(0, 2).join(" ")) : "none yet"}</b></div>
         <div><span>hospital</span><b class="small">${amb ? esc(amb.hospital.split(" (")[0]) : "–"}</b></div>

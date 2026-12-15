@@ -132,6 +132,10 @@ def test_dead_zone_blocked_sky_confirmed_through_volunteer_relay():
     run(w, 240, on_step=accept_first)
     assert accepted, "a nearby vehicle should have been asked"
     assert s.state == "confirmed" and s.confirmed_via.startswith("LoRa relay")
+    names = {v.name for v in w.vehicles.values()}
+    assert s.uploaded_by in names and s.uploaded_by in s.confirmed_via
+    assert any(f"uploaded by {s.uploaded_by}" in text for _, _, text in w.feed)
+    assert any(s.uploaded_by in text for _, text in s.log)
     assert w.sat_stats["up_sent"] > 0 and w.sat_stats["up_lost"] == w.sat_stats["up_sent"]
     others = [p for p in w.popups.values() if p.vehicle_id not in accepted]
     assert all(p.state in ("standby", "pending", "no_answer") for p in others)

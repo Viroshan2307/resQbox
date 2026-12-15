@@ -1,0 +1,138 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box} body{margin:0;background:#fff;font-family:Inter,"Segoe UI",Arial,sans-serif}
+.fig{width:1200px;padding:34px 36px;background:linear-gradient(160deg,#0f1420,#151c2c);color:#e6edf3;border-radius:18px;margin:20px;position:relative}
+h2{margin:0 0 4px;font-size:26px;letter-spacing:.3px} h2 b{color:#ff5a5f} .sub{color:#8b98a9;font-size:15px;margin-bottom:24px}
+.row{display:flex;gap:14px;align-items:stretch}
+.step{flex:1;background:#1b2436;border:1px solid #2c3850;border-radius:14px;padding:16px 12px;text-align:center;position:relative}
+.step .n{position:absolute;top:-12px;left:50%;transform:translateX(-50%);background:#ff5a5f;color:#fff;font-weight:700;border-radius:20px;width:26px;height:26px;line-height:26px;font-size:14px}
+.step .i{font-size:38px;margin:8px 0 6px} .step .t{font-weight:700;font-size:16px;margin-bottom:6px} .step .d{font-size:12.5px;color:#a8b3c2;line-height:1.4}
+.arrow{align-self:center;color:#ff5a5f;font-size:26px;font-weight:700}
+.col{flex:1;border-radius:16px;padding:16px;border:2px solid}
+.col h3{margin:0 0 12px;font-size:17px;text-align:center}
+.box{background:#0f1420cc;border:1px solid #33405a;border-radius:10px;padding:9px 10px;margin-bottom:9px;font-size:13.5px;display:flex;gap:9px;align-items:center}
+.box .e{font-size:22px} .box small{display:block;color:#8b98a9;font-size:11.5px}
+.veh{border-color:#ff5a5f;background:#ff5a5f14} .veh h3{color:#ff8a8d}
+.com{border-color:#a371f7;background:#a371f714} .com h3{color:#c3a1ff}
+.gnd{border-color:#3fb950;background:#3fb95014} .gnd h3{color:#7ee787}
+.ems{border-color:#f0b232;background:#f0b23214} .ems h3{color:#f5c96b}
+.link{align-self:center;display:flex;flex-direction:column;align-items:center;gap:4px;color:#8b98a9;font-size:11px;width:70px;text-align:center}
+.link .a{font-size:30px;color:#e6edf3}
+.legend{display:flex;gap:18px;margin-top:16px;font-size:12.5px;color:#a8b3c2;justify-content:center}
+.pk{display:flex;height:54px;border-radius:8px;overflow:hidden;margin:6px 0 4px;border:1px solid #33405a}
+.pk div{display:flex;align-items:center;justify-content:center;font-size:11.5px;font-weight:600;color:#0f1420;text-align:center;line-height:1.15;border-right:1px solid #0f142055}
+.pl{display:flex;justify-content:space-between;font-size:15px;margin-top:18px} .pl b{color:#ff8a8d}
+</style></head><body>
+
+<!-- 1 workflow -->
+<div class="fig" id="workflow">
+<h2>How <b>resQbox</b> works</h2><div class="sub">From crash to confirmed help, with no mobile signal and nobody able to make a call</div>
+<div class="row">
+ <div class="step"><div class="n">1</div><div class="i">💥</div><div class="t">Detect</div><div class="d">Impact ≥4 g · rollover &gt;60° · sudden stop. 2-of-3 vote, or one hit ≥12 g</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">2</div><div class="i">⏱️</div><div class="t">Confirm</div><div class="d">Buzzer + red LED. 15 s to press CANCEL, or SEND NOW</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">3</div><div class="i">📡</div><div class="t">Alert</div><div class="d">30-byte signed alert on LoRa <i>and</i> satellite at once</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">4</div><div class="i">🚌</div><div class="t">Spread</div><div class="d">Nearby vehicles relay it, carry a copy out, and can Accept to help</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">5</div><div class="i">🏢</div><div class="t">Receive</div><div class="d">Ground station checks the signature and merges every copy</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">6</div><div class="i">🚑</div><div class="t">Dispatch</div><div class="d">112 · 108 · 1033, nearest ambulance, right hospital, volunteers</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">7</div><div class="i">✅</div><div class="t">Confirm back</div><div class="d">Signed ACK stops the resends. Box shows "Help coming, ETA"</div></div>
+</div></div>
+
+<!-- 2 architecture -->
+<div class="fig" id="architecture">
+<h2><b>resQbox</b> system architecture</h2><div class="sub">Four layers: the black box in the vehicle, two independent radio paths, the ground station, and the existing emergency services</div>
+<div class="row">
+ <div class="col veh"><h3>🚗 Vehicle black box</h3>
+  <div class="box"><span class="e">🧭</span><div>MPU6050<small>accelerometer + gyro, 100 Hz</small></div></div>
+  <div class="box"><span class="e">📍</span><div>GPS<small>location + speed</small></div></div>
+  <div class="box"><span class="e">🧠</span><div>ESP32 crash detection<small>2-of-3 vote, 15 s cancel</small></div></div>
+  <div class="box"><span class="e">🔔</span><div>Buzzer · LEDs · buttons<small>CANCEL · SOS</small></div></div>
+  <div class="box"><span class="e">🔐</span><div>Packet + HMAC tag<small>30 B alert · 33 B report</small></div></div>
+  <div class="box"><span class="e">🔋</span><div>Backup battery</div></div></div>
+ <div class="link"><span class="a">⇄</span>LoRa<br>865–867 MHz<span class="a">⇄</span>satellite</div>
+ <div class="col com"><h3>📡 Communication</h3>
+  <div class="box"><span class="e">🚌</span><div>Nearby resQbox vehicles<small>relay · carry · Accept</small></div></div>
+  <div class="box"><span class="e">🔁</span><div>Multi-hop relay<small>up to 4 hops</small></div></div>
+  <div class="box"><span class="e">✉️</span><div>Store and forward<small>upload on reaching signal</small></div></div>
+  <div class="box"><span class="e">🗼</span><div>LoRa gateways<small>towers, toll plazas</small></div></div>
+  <div class="box"><span class="e">🛰️</span><div>Satellite network<small>works with any sky view</small></div></div></div>
+ <div class="link"><span class="a">⇄</span>internet<br>+ satellite<br>downlink</div>
+ <div class="col gnd"><h3>🏢 Ground station</h3>
+  <div class="box"><span class="e">✔️</span><div>Verify signature<small>reject fakes</small></div></div>
+  <div class="box"><span class="e">🧩</span><div>Merge duplicates<small>same message ID</small></div></div>
+  <div class="box"><span class="e">🗺️</span><div>Dispatch logic<small>ambulance · hospital · volunteers</small></div></div>
+  <div class="box"><span class="e">⏰</span><div>Escalation timers<small>next volunteer · human dispatcher</small></div></div>
+  <div class="box"><span class="e">🖥️</span><div>Live dashboard<small>map + timeline</small></div></div></div>
+ <div class="link"><span class="a">→</span>hand-off<br>payload</div>
+ <div class="col ems"><h3>🚑 Emergency services</h3>
+  <div class="box"><span class="e">☎️</span><div>112 ERSS</div></div>
+  <div class="box"><span class="e">🚑</span><div>108 ambulance</div></div>
+  <div class="box"><span class="e">🛣️</span><div>1033 NHAI</div></div>
+  <div class="box"><span class="e">🏥</span><div>Receiving hospital</div></div></div>
+</div>
+<div class="legend"><span>⇄ alert goes right, signed confirmation comes back left</span><span>🔐 every packet carries an 8-byte HMAC-SHA256 tag</span></div>
+</div>
+
+<!-- 3 dead zone scenario -->
+<div class="fig" id="deadzone">
+<h2>No signal, sky blocked: the alert still gets out</h2><div class="sub">What happens on a ghat road when the satellite path fails too</div>
+<svg width="1128" height="455" viewBox="0 0 1128 455" font-family="Inter,Segoe UI,Arial" font-size="14">
+ <defs><marker id="ar" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#e6edf3" transform="scale(1.2)"/></marker>
+ <marker id="ag" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" refX="8" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#3fb950"/></marker></defs>
+ <path d="M40,360 C200,330 230,250 330,260 S480,330 560,300 S700,200 800,220 S1000,300 1090,260" fill="none" stroke="#c9a227" stroke-width="7" stroke-linecap="round"/>
+ <ellipse cx="350" cy="275" rx="250" ry="120" fill="#ff5a5f22" stroke="#ff5a5f" stroke-width="2" stroke-dasharray="7 5"/>
+ <text x="430" y="150" fill="#ff8a8d" font-weight="700">📵 NO MOBILE NETWORK</text>
+ <circle cx="300" cy="262" r="120" fill="none" stroke="#58a6ff" stroke-width="2" stroke-dasharray="4 6"/>
+ <text x="120" y="418" fill="#58a6ff">LoRa reach (2–10 km by terrain)</text>
+ <text x="282" y="272" font-size="34">🚗</text><text x="240" y="312" fill="#ff8a8d" font-weight="700">💥 crash</text>
+ <text x="415" y="300" font-size="30">🚌</text><text x="440" y="335" fill="#a8b3c2" font-size="12.5">hears it, relays,</text><text x="440" y="351" fill="#a8b3c2" font-size="12.5">carries a copy</text>
+ <path d="M318,262 Q370,240 412,282" stroke="#a371f7" stroke-width="3" fill="none" marker-end="url(#ar)"/>
+ <path d="M450,290 C520,300 560,280 640,235" stroke="#e6edf3" stroke-width="2.5" fill="none" stroke-dasharray="8 6" marker-end="url(#ar)"/>
+ <text x="500" y="218" fill="#e6edf3" font-size="12.5">drives out of the zone</text>
+ <text x="650" y="230" font-size="30">🚌</text><text x="700" y="140" font-size="34">🗼</text><text x="745" y="132" fill="#7ee787" font-size="13">signal</text>
+ <path d="M680,212 L712,152" stroke="#7ee787" stroke-width="2.5" marker-end="url(#ar)"/>
+ <text x="722" y="190" fill="#a8b3c2" font-size="12.5">uploads over mobile network</text>
+ <rect x="880" y="40" width="220" height="110" rx="14" fill="#3fb95022" stroke="#3fb950" stroke-width="2"/>
+ <text x="900" y="72" fill="#7ee787" font-weight="700" font-size="16">🏢 Ground station</text>
+ <text x="900" y="96" fill="#e6edf3" font-size="12.5">verifies · dispatches 🚑</text><text x="900" y="116" fill="#e6edf3" font-size="12.5">112 · 108 · 1033</text><text x="900" y="136" fill="#a8b3c2" font-size="12">logs which vehicle uploaded it</text>
+ <path d="M760,120 L875,95" stroke="#e6edf3" stroke-width="2.5" marker-end="url(#ar)"/>
+ <text x="60" y="60" font-size="34">🛰️</text><text x="105" y="50" fill="#ff8a8d" font-size="13">sky blocked (cliff, tunnel,</text><text x="105" y="67" fill="#ff8a8d" font-size="13">forest canopy): copies lost</text>
+ <path d="M292,236 L110,80" stroke="#ff5a5f" stroke-width="2" stroke-dasharray="3 5"/><text x="185" y="150" fill="#ff5a5f" font-size="22" font-weight="700">✕</text>
+ <path d="M900,150 C880,430 520,440 318,290" stroke="#3fb950" stroke-width="3" fill="none" marker-end="url(#ag)"/>
+ <text x="560" y="440" fill="#7ee787" font-size="13.5" font-weight="600">signed confirmation rides back with the carrier, rebroadcast over LoRa</text>
+ <text x="240" y="332" fill="#7ee787" font-size="13" font-weight="700">✅ Help coming</text>
+</svg></div>
+
+<!-- 4 packet -->
+<div class="fig" id="packets">
+<h2>Tiny packets, signed</h2><div class="sub">LoRa and satellite messaging carry only a few dozen bytes, so every message is packed binary with an 8-byte HMAC-SHA256 tag</div>
+<div class="pl"><span><b>⚡ Flash alert</b>: sent first, on both paths</span><span>30 bytes</span></div>
+<div class="pk" style="width:90.9%"><div style="flex:1;background:#79c0ff">type</div><div style="flex:4;background:#79c0ff">device ID</div><div style="flex:2;background:#79c0ff">msg ID</div><div style="flex:4;background:#79c0ff">time</div><div style="flex:4;background:#ffa198">latitude</div><div style="flex:4;background:#ffa198">longitude</div><div style="flex:1;background:#f5c96b">flags</div><div style="flex:1;background:#d2a8ff">seq</div><div style="flex:1;background:#d2a8ff">retry</div><div style="flex:8;background:#7ee787">HMAC tag</div></div>
+<div class="pl"><span><b>📋 Full report</b>: severity details</span><span>33 bytes</span></div>
+<div class="pk"><div style="flex:11;background:#79c0ff">header (11)</div><div style="flex:2;background:#ffa198">peak g</div><div style="flex:2;background:#ffa198">speed before</div><div style="flex:1;background:#ffa198">tilt</div><div style="flex:1;background:#f5c96b">type</div><div style="flex:1;background:#f5c96b">occ.</div><div style="flex:1;background:#f5c96b">haz.</div><div style="flex:1;background:#f5c96b">batt</div><div style="flex:1;background:#ffa198">spd</div><div style="flex:2;background:#ffa198">detect ms</div><div style="flex:1;background:#d2a8ff">seq</div><div style="flex:1;background:#d2a8ff">re</div><div style="flex:8;background:#7ee787">HMAC tag</div></div>
+<div class="pl"><span><b>✅ Acknowledgement</b>: only the station's one stops resending</span><span>25 bytes</span></div>
+<div class="pk" style="width:75.8%"><div style="flex:11;background:#79c0ff">header (11)</div><div style="flex:1;background:#f5c96b">status</div><div style="flex:1;background:#f5c96b">ETA</div><div style="flex:4;background:#d2a8ff">responder ID</div><div style="flex:8;background:#7ee787">HMAC tag</div></div>
+<div class="legend"><span style="color:#79c0ff">■ header</span><span style="color:#ffa198">■ location / crash data</span><span style="color:#f5c96b">■ status</span><span style="color:#d2a8ff">■ retry tracking</span><span style="color:#7ee787">■ integrity tag</span></div>
+</div>
+
+<!-- 5 wiring -->
+<div class="fig" id="wiring">
+<h2>Black box wiring (prototype plan)</h2><div class="sub">ESP32 LoRa board (Heltec WiFi LoRa 32 V3, 868 MHz) · check pins against your exact board before soldering</div>
+<svg width="1128" height="440" viewBox="0 0 1128 440" font-family="Inter,Segoe UI,Arial" font-size="14">
+ <rect x="414" y="70" width="300" height="300" rx="18" fill="#1f6feb22" stroke="#58a6ff" stroke-width="2.5"/>
+ <text x="564" y="110" fill="#79c0ff" text-anchor="middle" font-weight="700" font-size="18">ESP32 + SX1262 LoRa</text>
+ <text x="564" y="132" fill="#a8b3c2" text-anchor="middle" font-size="13">Heltec WiFi LoRa 32 V3</text>
+ <rect x="474" y="160" width="180" height="70" rx="8" fill="#0f1420" stroke="#33405a"/><text x="564" y="200" fill="#e6edf3" text-anchor="middle" font-size="13">on-board OLED (17/18)</text>
+ <text x="564" y="270" fill="#e6edf3" text-anchor="middle">📶 868 MHz antenna</text>
+ <text x="564" y="300" fill="#a8b3c2" text-anchor="middle" font-size="12.5">865–867 MHz band in India</text>
+ <text x="564" y="340" fill="#a8b3c2" text-anchor="middle" font-size="12.5">PRG button = SOS (GPIO 0)</text>
+ <g font-size="13.5">
+ <rect x="30" y="60" width="250" height="90" rx="12" fill="#ff5a5f1a" stroke="#ff5a5f"/><text x="48" y="90" fill="#ff8a8d" font-weight="700">🧭 MPU6050 (±16 g)</text><text x="48" y="114" fill="#e6edf3">SDA → GPIO 41 · SCL → GPIO 42</text><text x="48" y="134" fill="#a8b3c2" font-size="12.5">VCC → 3V3 · GND → GND</text>
+ <rect x="30" y="180" width="250" height="90" rx="12" fill="#f0b2321a" stroke="#f0b232"/><text x="48" y="210" fill="#f5c96b" font-weight="700">📍 NEO-6M / M8N GPS</text><text x="48" y="234" fill="#e6edf3">TX → GPIO 47 · RX ← GPIO 48</text><text x="48" y="254" fill="#a8b3c2" font-size="12.5">VCC → 3V3 · GND → GND</text>
+ <rect x="30" y="300" width="250" height="90" rx="12" fill="#3fb9501a" stroke="#3fb950"/><text x="48" y="330" fill="#7ee787" font-weight="700">🔋 LiPo + TP4056</text><text x="48" y="354" fill="#e6edf3">→ board battery connector</text><text x="48" y="374" fill="#a8b3c2" font-size="12.5">keeps the box alive after a crash</text>
+ <rect x="848" y="60" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="90" fill="#c3a1ff" font-weight="700">🔔 Buzzer</text><text x="866" y="114" fill="#e6edf3">+ → GPIO 4</text><text x="866" y="134" fill="#a8b3c2" font-size="12.5">cancel-window alarm</text>
+ <rect x="848" y="180" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="210" fill="#c3a1ff" font-weight="700">✋ CANCEL button</text><text x="866" y="234" fill="#e6edf3">GPIO 5 → GND (pull-up)</text><text x="866" y="254" fill="#a8b3c2" font-size="12.5">"I'm OK"</text>
+ <rect x="848" y="300" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="330" fill="#c3a1ff" font-weight="700">🚦 Status LEDs (220 Ω)</text><text x="866" y="354" fill="#e6edf3">🔴 GPIO 6 · 🟠 GPIO 7 · 🟢 GPIO 19</text><text x="866" y="374" fill="#a8b3c2" font-size="12.5">sending · help coming · confirmed</text>
+ </g>
+ <g stroke-width="2.5" fill="none"><path d="M280,105 L414,150" stroke="#ff5a5f"/><path d="M280,225 L414,225" stroke="#f0b232"/><path d="M280,345 L414,300" stroke="#3fb950"/>
+ <path d="M714,150 L848,105" stroke="#a371f7"/><path d="M714,225 L848,225" stroke="#a371f7"/><path d="M714,300 L848,345" stroke="#a371f7"/></g>
+</svg></div>
+</body></html>

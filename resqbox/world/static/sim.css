@@ -67,6 +67,7 @@ h3 { margin:0; font-size:15px; }
 .chip { font-size:11px; font-weight:700; padding:2px 7px; border-radius:10px; white-space:nowrap; }
 .chip.red { background:var(--red); color:#fff; } .chip.amber { background:#5a3a00; color:#ffcf66; } .chip.green { background:#0d3a1c; color:var(--green); } .chip.grey { background:#30363d; color:var(--muted); }
 .facts { display:grid; grid-template-columns:repeat(3,1fr); gap:6px 12px; margin:8px 0; }
+.facts .wide { grid-column:1 / -1; } .facts .wide b { font-size:13px; }
 .facts div > span { display:block; color:var(--muted); font-size:11px; text-transform:uppercase; letter-spacing:.5px; } .facts b { font-size:15px; }
 .timeline { list-style:none; padding:0 0 0 10px; margin:6px 0; border-left:2px solid var(--line); font-size:12.5px; max-height:220px; overflow-y:auto; }
 .timeline li { padding:2px 0; } .timeline .t { color:var(--muted); margin-right:6px; font-variant-numeric:tabular-nums; }

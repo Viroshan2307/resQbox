@@ -1,283 +1,482 @@
-# resQbox: No-Network Crash Alert System (software prototype)
+<div align="center">
 
-resQbox is an in-vehicle black box that detects a crash by itself and calls for help over
-**LoRa radio** (nearby equipped vehicles) and **satellite** (a ground station that hands the
-alert to 112 / 108 / 1033), so help is called even where there is no phone signal.
+# 🚑 resQbox
 
-This repository is the **software side**, built before the hardware arrives. Everything
-runs on one laptop: the black box and the volunteer vehicles are virtual, the radio
-channel and the satellite link are simulated, and the ground station and dashboard are
-the real thing. The detection logic and the packet format are written to move onto
-the ESP32 boards unchanged (the C packet encoder is already checked byte for byte
-against the Python one).
+### No-Network Crash Alert System
 
-> **What is simulated, and said so everywhere:** the satellite link (a Python simulator
-> with delay, loss and a size limit), the LoRa channel, the sensor data, and the
-> 112 / 108 / 1033 hand-off (a mock endpoint that logs a JSON payload). No real
-> control room is contacted.
+**If a crash happens where no network exists, and nobody can make a call,<br>resQbox makes the call for the victim: automatically, over radio and satellite,<br>and keeps trying until help confirms.**
 
-## Interactive simulation (v0.3): the one to show judges
+[![Live demo](https://img.shields.io/badge/▶%20Live%20demo-resqbox.onrender.com-e5484d?style=for-the-badge)](https://resqbox.onrender.com)
+
+![Theme](https://img.shields.io/badge/IIT%20Madras%20Road%20Safety%20Hackathon%202027-Theme%203%3A%20Emergency%20Care-1f6feb?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)
+![LoRa](https://img.shields.io/badge/LoRa-865--867%20MHz-6e40c9?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-108%20passing-2ea043?style=flat-square)
+![Status](https://img.shields.io/badge/stage-software%20prototype-orange?style=flat-square)
+
+[Live demo](https://resqbox.onrender.com) ·
+[The problem](#-the-problem) ·
+[How it works](#-how-resqbox-works) ·
+[Architecture](#-architecture) ·
+[Simulation](#-the-interactive-simulation) ·
+[Run it locally](#-run-it-on-your-computer) ·
+[Hardware](#-building-the-hardware) ·
+[Results](#-results-so-far)
+
+<img src="docs/images/sim-real-roads.png" alt="resQbox simulation: a crash inside a no-network zone on the Kolli Hills ghat road, with volunteer vehicles receiving the alert over LoRa" width="900">
+
+<sub>The interactive simulation on the Kolli Hills ghat road (Tamil Nadu). Red areas have no mobile signal. A crashed car's black box has reached three nearby vehicles over LoRa.</sub>
+
+</div>
+
+---
+
+## 📌 At a glance
+
+| | |
+|---|---|
+| **Hackathon** | IIT Madras Road Safety Innovation Challenge & Hackathon 2027 (CoERS, IIT Madras) |
+| **Theme** | Theme 3: Emergency Care, post-crash response |
+| **Road users** | Car, bus, truck and two-wheeler occupants on hill, forest, border and remote highway roads |
+| **Place** | Roads with no mobile coverage. Demo: Kolli Hills ghat road, Namakkal, Tamil Nadu |
+| **The idea** | An in-vehicle black box that detects a crash by itself and sends an alert over **LoRa radio** (to nearby vehicles) and **satellite** (to a ground station that hands off to **112 / 108 / 1033**), resending until help confirms |
+| **What's here now** | A complete software prototype: detection logic, packet format (Python + C), simulated LoRa and satellite links, a real ground station and an interactive map simulation, deployed live |
+| **Next** | ESP32 + LoRa hardware build (plan, parts list and wiring below) |
+
+---
+
+## 🚨 The problem
+
+Crashes in India are getting **deadlier**, not just more frequent: **36.3 deaths per 100 accidents in 2024, up from 21.6 in 2005**. On many roads the cause of death is not the crash itself but the time it takes for anyone to find out.
+
+Picture a car that goes off a hairpin bend on a ghat road at night:
+
+- 📵 **There is no mobile signal** on that stretch (hill roads, forests, border highways).
+- 😶 **The people inside are unconscious or trapped**, so nobody can pick up a phone.
+- 🕳️ **Nobody saw it.** The next vehicle may pass an hour later, or not see the car at all.
+- 🚗 Even when someone stops, they have to **drive to a place with signal** before they can call 108.
+
+**Every route to help in India today needs two things: a signal, and a person who can act.** In a dead zone after a serious crash, both are missing.
+
+### What exists today, and the gap
+
+| System | What it does | Why it fails in a dead zone |
+|---|---|---|
+| **112 ERSS** | Single emergency number for police, fire and ambulance | Needs a phone call, SMS or app, so needs signal and a conscious caller |
+| **1033 NHAI helpline** | 24×7 since 2018, covers 1.46 lakh km, about 15,000 calls a day | Same: somebody has to call |
+| **NHAI ambulances & patrols** | About 3,000 ambulances and 1,000 patrol vehicles on about 50,000 km, 10-minute response target | The 10-minute clock starts **when the call is accepted** |
+| **AIS-140 panic button** | Mandatory in public transport vehicles | Sends over 2G/4G, so silent without coverage, and someone must press it |
+| **ATMS cameras & call boxes** | Highway monitoring | Only on instrumented expressways, not ghat or forest roads |
+| **Phone satellite SOS** | Emergency SOS by satellite on some phones | Not available in India; a BSNL Inmarsat phone costs about ₹1.34 lakh |
+
+> **The gap:** India has ambulances, helplines and response targets. But in a dead zone, **the 10-minute clock never starts**, because the call is never made.
+
+---
+
+## 💡 Our solution
+
+**resQbox** is a small black box fixed inside the vehicle. When it detects a crash it does not wait for a person or a phone signal:
+
+1. 🧠 **Detects the crash itself** from an accelerometer, gyroscope and GPS (impact, rollover, sudden stop).
+2. ⏱️ **Gives the occupants 15 seconds to cancel** (buzzer and flashing LED), so a pothole or a minor knock doesn't call an ambulance.
+3. 📡 **Sends a tiny 30-byte signed alert on two paths at once:**
+   - **LoRa radio** to every equipped vehicle within a few km (buses, trucks, ambulances, cabs). They can **drive to help**, **relay** the alert onward, and **carry a copy** out of the dead zone and upload it the moment they get signal.
+   - **Satellite** to a ground station, which works anywhere with a view of the sky.
+4. 🏥 **The ground station** checks the signature, merges duplicate copies, hands the case to **112 / 108 / 1033**, sends the nearest ambulance and picks a suitable hospital.
+5. 🔁 **The box keeps resending until the ground station confirms.** Only a confirmation signed for that box stops it, so a lost message is never mistaken for a delivered one.
+6. ✅ The box shows **"Help is coming, ETA N min"** with a green light, so the occupants know.
+
+### What makes it different
+
+| | Today | With resQbox |
+|---|---|---|
+| Who raises the alarm | A conscious person with a phone | The vehicle itself |
+| Needs mobile signal | Yes | **No** (LoRa + satellite) |
+| Delivery | One call, hope it connects | **Resends until signed confirmation** |
+| Nearby help | Only if someone happens to pass | **Equipped vehicles within range are alerted in seconds** |
+| False alarms | n/a | 2-of-3 sensor vote + 15 s cancel window |
+| Tampering / fake alerts | n/a | Every packet carries an HMAC tag; forged alerts are rejected |
+
+---
+
+## ⚙️ How resQbox works
+
+<p align="center"><img src="docs/images/workflow.png" alt="How resQbox works: detect, confirm, alert, spread, receive, dispatch, confirm back" width="100%"></p>
+
+### The seven steps
+
+| # | Step | What happens |
+|---|---|---|
+| 1 | **Detect** | 100 Hz IMU + GPS. Impact ≥ 4 g, rollover > 60° held for 1.5 s (only if the vehicle was moving), sudden stop from ≥ 20 to ≤ 3 km/h within 4 s. A crash needs **2 of 3**, or one severe impact ≥ 12 g alone. |
+| 2 | **Confirm** | Buzzer and red LED for 15 s. **CANCEL** stops everything; **SEND NOW** skips the wait. |
+| 3 | **Alert** | A 30-byte flash alert (location, crash type, time) goes out on LoRa and satellite together, followed by a 33-byte full report (peak g, speed, tilt, vehicle type, occupants, hazardous cargo, battery). |
+| 4 | **Spread** | Every resQbox within LoRa range shows the alert with distance and direction. Vehicles **relay it automatically** (multi-hop) and **carry a copy** until they reach coverage. Drivers can press **Accept** to drive to help. |
+| 5 | **Receive** | The ground station verifies the tag, merges all copies (same message ID) into one case and logs it. |
+| 6 | **Dispatch** | Hand-off to 112 / 108 / 1033 with a ready-made payload; nearest free ambulance, trauma-capable hospital for severe crashes; volunteers ranked and the top 2–3 asked first. If nobody is confirmed coming, a human dispatcher is flagged. |
+| 7 | **Confirm back** | The station's signed acknowledgement returns by satellite, or by LoRa through the vehicle that carried the alert. The box stops resending and shows the ETA. |
+
+### Who gets alerted
+
+- **Stage 1, local radio (seconds):** every equipped vehicle within LoRa range, and onward through relays.
+- **Stage 2, ranked volunteers (minutes):** the ground station picks the best 2–3 volunteers by distance and type (ambulance, bus, truck first), and moves down the list if nobody accepts.
+- **Stage 3, official response:** 112 / 108 / 1033 get the case as soon as **any** copy reaches the station, whether or not a volunteer has accepted.
+
+### Reliability: "keep trying until help confirms"
+
+<p align="center"><img src="docs/images/deadzone.png" alt="With no mobile signal and the sky blocked, a nearby bus relays the alert, carries it to signal and brings the signed confirmation back" width="100%"></p>
+
+- **Same message ID on every retry and every path**, so the station merges copies instead of creating duplicate cases.
+- **A volunteer's Accept only shows "help coming".** It is signed with the volunteer's own key, so it can't stop the box from resending. Only the station's confirmation, signed with the box's key, does. The vehicle carrying it back can't forge or change it.
+- **The station runs its own clock:** next volunteer after 2 min with no Accept, human dispatcher after 3 min.
+
+### Fail-safes
+
+| If... | Then... |
+|---|---|
+| The occupants are fine | They press CANCEL in the 15 s window. Nothing is sent. |
+| The occupants can't move | It sends by itself after 15 s. |
+| There is no crash but someone needs help | Manual **SOS** button. |
+| The satellite has no sky view | LoRa relay and store-and-forward carry the alert out. |
+| Nobody accepts | The station alerts the next volunteers, then flags a human dispatcher. |
+| No other vehicle is around | Satellite still works; the box keeps resending. |
+| Main power is cut in the crash | Internal backup battery. |
+| GPS is lost | Last good fix is sent, marked as stale. |
+
+---
+
+## 🏗️ Architecture
+
+<p align="center"><img src="docs/images/architecture.png" alt="resQbox architecture: vehicle black box, communication, ground station, emergency services" width="100%"></p>
+
+### Message design: everything fits in tiny packets
+
+LoRa and satellite messaging can only carry a few dozen bytes, so every packet is binary, big-endian and ends with an **8-byte HMAC-SHA256 tag** made with the device's key.
+
+<p align="center"><img src="docs/images/packets.png" alt="Packet layouts: 30-byte flash alert, 33-byte full report, 25-byte acknowledgement" width="100%"></p>
+
+The same format exists in Python (`resqbox/protocol.py`) and in C for the ESP32 (`firmware/include/resqbox_protocol.h`), and a C test checks that both produce **identical bytes**.
+
+---
+
+## 📂 What's in this repository
+
+```
+resQbox/
+├── resqbox/
+│   ├── protocol.py          Packet format: encode, decode, HMAC tag
+│   ├── detection.py         Crash detection + 15 s cancel window
+│   ├── sensors.py           Simulated 100 Hz IMU + GPS traces (9 scenarios)
+│   ├── lora_air.py          Simulated LoRa channel with real time-on-air
+│   ├── satsim.py            Simulated satellite link: delay, loss, passes, blocking
+│   ├── blackbox.py          Virtual black box
+│   ├── volunteer.py         Virtual volunteer vehicle / LoRa gateway
+│   ├── ground_station/      Ground station server, store, dispatch, dashboard
+│   ├── world/               Interactive map simulation (roads, zones, vehicles, ambulances)
+│   ├── sim.py               ▶ python -m resqbox.sim   (interactive simulation)
+│   └── demo.py              ▶ python -m resqbox.demo  (scripted stories)
+├── firmware/
+│   ├── include/resqbox_protocol.h   Packet format in C for the ESP32
+│   └── test/                        C test against Python-generated vectors
+├── scripts/                 Detection report, loss experiment, fake-alert test, test vectors
+├── tests/                   108 pytest tests
+├── docs/images/             Screenshots and diagrams
+├── docs/diagrams/           Source of the diagrams (HTML)
+├── render.yaml · Procfile   One-click deploy to Render
+└── requirements.txt
+```
+
+> **Honest labelling.** The ground station, dashboard, detection logic and packet code are real and run as they would in deployment. **Simulated:** the satellite link, the LoRa radio channel, the sensor data, vehicle movement and the 112 / 108 / 1033 hand-off (a mock endpoint that logs a JSON payload). Ambulance bases and hospitals on the map are mock positions. No real control room is ever contacted.
+
+---
+
+## 🗺️ The interactive simulation
+
+**Try it now: [resqbox.onrender.com](https://resqbox.onrender.com)** (free hosting: the first visit after a quiet period can take about a minute to wake up).
+
+The simulation puts the whole system on a live map of the **Kolli Hills ghat road**, with real road shapes from OpenStreetMap.
+
+| Crash detected: 15 s to cancel | Alert spreading over LoRa |
+|---|---|
+| <img src="docs/images/sim-cancel-window.png" alt="Black box cancel window" width="440"> | <img src="docs/images/sim-v0.4-relay-screens.png" alt="Volunteer screens relaying the alert" width="440"> |
+
+### What you can do
+
+| Control | What it shows |
+|---|---|
+| 🟥 **No-network zones** | Red areas with no mobile signal. When your car drives in, a banner says the black box is active (LoRa + satellite standby). Zone size: small, medium, large, very large. |
+| 💥 **Simulate crash** | Pick any vehicle and a crash type: frontal impact, rollover, sudden stop, two-wheeler fall, manual SOS, or a **pothole** (which correctly does *not* trigger). The crash runs through the real detection code. Several crashes can run at once. |
+| ⏱️ **Black box display** | Flashing LED, buzzer and a 15 s countdown with **CANCEL (I'm OK)** and **SEND NOW**. Then the live status: SOS → help coming → ETA. |
+| 📻 **LoRa range** | Dashed circle around the crash. Terrain sets the range: hilly 2 km, mixed 5 km, open highway 10 km. |
+| 🔁 **Multi-hop relay** | Vehicles rebroadcast the alert automatically (up to 4 hops). Coloured lines show each hop. |
+| 📱 **Driver screens** | Each vehicle that hears the alert shows distance, direction, crash type and **Accept / Decline**. You press them yourself. Relaying and carrying happen automatically and are shown separately from Accept. |
+| ✉️ **Store and forward** | Vehicles carrying a copy upload it the moment they leave the dead zone. |
+| 🛰️ **Satellite controls** | Loss slider, number of satellites (fewer = longer gaps between passes; messages wait in the modem), and **Block sky**. |
+| 📵 **Turn LoRa off** | Simulates a destroyed antenna on the crashed car. With LoRa off, sky blocked and no signal, nothing gets out, and the simulation shows that honestly. |
+| 🚑 **Ground station** | Signature check, merged copies, mock 112 / 108 / 1033 hand-off, nearest ambulance animated on the map with a live ETA, hospital choice, dispatcher flag. |
+| ⏳ **Minutes saved & golden hour** | Time to alert with resQbox vs. a "without resQbox" estimate (someone finds the crash, drives to a signal, calls 108). The assumptions are shown on screen. |
+| 🚗 **Vehicles** | 2 to 12 other vehicles (buses, vans, lorries, cabs, two-wheelers). |
+| 📄 **Results / Reset** | One-page Markdown summary of the run; clear everything and start again. |
+
+### A two-minute walkthrough
+
+1. Open the simulation and wait until **your car** (TN-28-BX-2024) enters a **red no-network zone**.
+2. Choose *Your car* and **Rollover**, then press **Simulate crash**.
+3. The black box starts its **15 s countdown**. Press **SEND NOW** (or wait).
+4. Watch the **LoRa circle**: nearby vehicles light up, relay lines appear, driver screens pop up.
+5. Press **Block sky** to take the satellite away. The alert still gets out through a vehicle that **carries it** to signal.
+6. The ground station dispatches an **ambulance**, which drives on the map, and its **signed confirmation** comes back to your car over LoRa: green LED, *"Help coming, ETA N min"*.
+7. Press **Accept** on a driver screen to send a volunteer, then open **Results** for the minutes saved.
+
+Map movement is sped up (Map speed control) so an ambulance drive takes about a minute. ETAs and golden-hour figures are in real-world minutes. Each visitor gets their own simulation (`?room=` in the address; share the full link to let someone watch the same one).
+
+### The classic dashboard
+
+There is also a scripted, multi-process version where every part runs as its own program and talks over real UDP sockets, like separate devices would.
+
+<div align="center">
+<img src="docs/images/ground-station-dashboard.png" alt="Ground station dashboard on an OpenStreetMap map" width="860">
+</div>
+
+| Story | What you see |
+|---|---|
+| `main` | Crash, cancel window, alert on LoRa + satellite at 10% loss. The bus accepts, the milk van declines, the cab is told to stand by. Ambulance dispatched, confirmation back to the car. |
+| `sat-blocked` | No sky view. The bus carries the alert, uploads it 25 s later, and brings the signed confirmation back over LoRa. The car goes green with no satellite at all. |
+| `lossy` | 50% satellite loss each way. The box resends until a confirmation gets through; every duplicate is merged. |
+| `no-volunteer` | Every driver declines. The station moves down the list, then raises "dispatcher needed". |
+| `false-alarm` | A pothole is ignored, a box knocked over while parked is ignored, and a real crash is cancelled in the window. Nothing is sent. |
+
+---
+
+## 💻 Run it on your computer
+
+You need **Python 3.10 or newer** and **Git**. Everything runs on one laptop, offline if needed (with internet, the map shows real OpenStreetMap tiles and roads).
+
+### Windows (PowerShell)
 
 ```powershell
+git clone https://github.com/Viroshan2307/resQbox.git
+cd resQbox
+python -m venv .venv
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 python -m resqbox.sim --open
 ```
 
-This opens a live map of the Kolli Hills ghat road at http://127.0.0.1:8000:
+> `python -m pip` is used on purpose: some school and office PCs block `pip.exe` inside a virtual environment, but allow it through Python.
 
-- **Red areas are no-network zones.** Your car (★, orange) drives up the ghat; when it
-  enters a red area a banner says the resQbox black box is active. Buses, vans, lorries,
-  cabs and a two-wheeler drive around with their own resQbox units.
-- **Simulate crash:** pick any vehicle and a crash type (impact, rollover, sudden stop,
-  two-wheeler fall, manual SOS, or a pothole that should NOT count). The crash runs
-  through the real detection code first. Several crashes can run at once.
-- **Black box display:** red flashing LED, buzzer, 15 s countdown with **CANCEL (I'm OK)**
-  and **SEND NOW**. Nobody presses anything for 15 s and it sends by itself.
-- **LoRa, 5 km:** the dashed blue circle. Every equipped vehicle inside it gets a driver
-  screen with distance, direction arrow, **Accept** and **Decline** (you press them).
-  The first Accept tells the others to stand by and turns the box LED amber.
-- **Store and forward:** every vehicle that heard the alert (✉ badge) carries a copy and
-  uploads it the moment it drives out of the red area; the station's signed
-  confirmation is then broadcast back over LoRa.
-- **Satellite (simulated):** loss slider, number of satellites (fewer satellites = longer
-  gaps between passes; messages wait in the modem), and Block sky.
-- **Ground station:** checks the signature, merges duplicate copies, hands off to 112 /
-  108 / 1033 (mock, payloads viewable), sends the nearest free ambulance (animated on the
-  map with a live ETA), picks a trauma-capable hospital for high-severity crashes, and
-  flags a human dispatcher if no volunteer is known to be coming.
-- **Minutes saved and golden hour:** per crash, the alert time compared with a
-  "without resQbox" baseline (someone finds the crash, drives to a signal, calls 108).
-  The baseline numbers are assumptions and are shown on screen.
-- **Results** opens a one-page Markdown summary for the README and deck; **Reset** clears everything.
-- **Environment (v0.4):** number of other vehicles (2 to 12), LoRa range by terrain
-  (hilly 2 km, mixed 5 km, open highway 10 km: typical real-world ballparks for
-  vehicle-mounted 868 MHz radios, not guarantees), relay hops (1 = direct only, up to 4),
-  and the size of the no-network zones (small, medium (default), large, very large).
-- **Multi-hop relay:** vehicles that hear an alert re-broadcast it automatically (at most
-  once per 15 s per message, up to the hop limit), so it can travel further than one
-  radio's range. Coloured lines on the map show each hop. The hop count travels in the
-  radio frame header, outside the signed packet, so relays cannot alter the alert.
-- **Relaying is separate from Accept:** the driver screens show "relaying automatically"
-  and "carrying alert copy / uploaded" on their own. Accept only means "I will drive to
-  help". The ground station sends an ambulance as soon as any copy reaches it, whether
-  or not a volunteer has accepted.
-- **Turn LoRa off** on a crashed car's black box simulates a destroyed antenna. With LoRa
-  off, the sky blocked and no mobile signal, nothing gets out: the box keeps retrying and
-  the station receives nothing. That is shown, not hidden.
-- The black box counts down the ETA the station sent, so it matches the station's live ETA.
-
-Movement on the map is sped up (Map speed, default 15x) so an ambulance drive takes
-about a minute; ETAs and golden-hour figures are in real-world minutes. The cancel
-window, retries and satellite delays run in real seconds.
-
-**Roads:** when the browser has internet, it asks the public OSRM router for the real
-OpenStreetMap road between the waypoints and caches it (`resqbox/world/roads_cache.json`).
-Offline, an approximate zig-zag path is used and the map says so. Ambulance bases and
-hospitals are mock positions. The older dashboard is still at http://127.0.0.1:8000/classic.
-
-## Put it on a public website (Render, free plan)
-
-The interactive simulation is one Python process (FastAPI + WebSocket), so it runs on any
-host that keeps a Python web service running and supports WebSockets. The repo includes
-a `render.yaml` blueprint for [Render](https://render.com):
-
-1. Push this folder to a GitHub repository.
-2. On Render: **New > Blueprint**, pick the repository, and confirm. Render reads
-   `render.yaml`, installs `requirements.txt` and starts
-   `python -m resqbox.sim --host 0.0.0.0 --port $PORT`.
-3. When the deploy shows **Live**, open the `https://<name>.onrender.com` address.
-
-Without the blueprint, a plain **New > Web Service** works with the same settings:
-build `python -m pip install -r requirements.txt`, start
-`python -m resqbox.sim --host 0.0.0.0 --port $PORT`. A `Procfile` is included for hosts
-that use one.
-
-**Several viewers:** every visitor gets their own simulation. The page adds `?room=<id>`
-to its address; share that full link to let someone watch the same simulation. Rooms
-with nobody watching are dropped after 30 minutes, and at most 25 run at once
-(`RESQBOX_MAX_ROOMS`). `/healthz` reports how many are running.
-
-**Free plan limits:** a free Render service goes to sleep when nobody has used it for a
-while, and the first visit after that takes up to about a minute to wake it. Open the
-site a few minutes before a presentation. Nothing is stored between restarts (each
-simulation lives in memory). Map tiles come from OpenStreetMap and road shapes from the
-public OSRM demo router; both are fine for a demo but are not meant for heavy traffic.
-
-## Quick start
+### macOS / Linux
 
 ```bash
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-python -m resqbox.demo --open                           # opens http://127.0.0.1:8000
+git clone https://github.com/Viroshan2307/resQbox.git
+cd resQbox
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m resqbox.sim --open
 ```
 
-The demo starts the LoRa channel, the satellite simulator, the ground station, the
-volunteer vehicles and then the black box, and crashes the car about 6 seconds later.
-`Ctrl+C` stops everything.
+The simulation opens at **http://127.0.0.1:8000**. Press `Ctrl+C` in the terminal to stop it.
 
-| Story | Command | What you see |
-|---|---|---|
-| Main | `python -m resqbox.demo` | Crash, 15 s cancel window, alert on LoRa + satellite (10% loss). Bus accepts, milk van declines, cab is told to stand by. Ambulance dispatched (mock), confirmation back to the car, green light. |
-| Satellite blocked | `--story sat-blocked` | No sky view. The bus accepts over LoRa, carries the alert, and uploads it when it reaches coverage 25 s later. The station hands the bus its signed confirmation, the bus broadcasts it over LoRa, and the car goes green with no satellite at all. |
-| Heavy loss | `--story lossy` | 50% satellite loss each way. The box resends every 5 s until a confirmation gets through; every duplicate is merged into one alert. |
-| Nobody accepts | `--story no-volunteer` | Drivers decline. The station moves down the volunteer list, then raises a red "dispatcher needed" banner. |
-| False alarms | `--story false-alarm` | A pothole is ignored, the box knocked onto its side while parked is ignored, and a real crash is cancelled by the driver in the 15 s window. Nothing is sent. |
+### Other things to run
 
-On the dashboard you can change satellite loss or block the satellite live, and press
-**Accept (app)** next to a volunteer to simulate a phone-app accept.
-
-## How it fits together
-
-```
- virtual black box ──LoRa (sim)──▶ volunteer nodes ──(reach network: HTTP)──┐
-   │  detection + cancel window       Accept/Decline, store & forward         │
-   │                                                                          ▼
-   └──satellite uplink (sim: delay, loss, 50 B limit)──────────────▶  GROUND STATION
-   ◀──satellite downlink: "received, ambulance dispatched, ETA"────── FastAPI + SQLite
-                                                                      verify HMAC, de-duplicate,
-                                                                      dispatch (mock 112/108/1033),
-                                                                      rank volunteers, escalate
-                                                                      ──WebSocket──▶ dashboard (Leaflet/OSM)
-```
-
-| Folder / module | What it is |
-|---|---|
-| `resqbox/protocol.py` | Packet format: 30-byte flash alert, 33-byte full report, 25-byte acknowledgement. Encoder, decoder, truncated HMAC-SHA256 tag. |
-| `resqbox/detection.py` | Impact, rollover and sudden-stop checks, two-of-three vote (or one severe impact), 5 s pre-crash buffer, 15 s cancel window. Rollover only counts if the vehicle was moving (≥10 km/h in the 10 s before the tilt, or no GPS fix to tell). No numpy, written to port to C. |
-| `resqbox/sensors.py` | Simulated 100 Hz IMU + 1 Hz GPS traces for 9 scenarios; CSV load/save for real recordings. |
-| `resqbox/blackbox.py` | Virtual black box: replays a trace through the detector, cancel window, sends on both links, retries until the ground station confirms. |
-| `resqbox/volunteer.py` | Virtual volunteer node (Accept/Decline, stand-by, store and forward) or LoRa gateway (`--role gateway`). |
-| `resqbox/lora_air.py` | Simulated LoRa channel: range-limited broadcast, real time-on-air (Semtech formula), random loss. |
-| `resqbox/satsim.py` | Simulated two-way satellite link: delay, loss, payload limit, blocked switch, live control. |
-| `resqbox/ground_station/` | Server, SQLite store, dispatch logic, escalation timers, dashboard. |
-| `resqbox/world/` | Interactive simulation: roads, no-network zones, moving vehicles, crashes, LoRa, satellite passes, ambulances, results export. |
-| `firmware/include/resqbox_protocol.h` | The same packet format in C for the ESP32 (HMAC via mbedTLS there, OpenSSL in the test). |
-| `firmware/test/` | C test against vectors generated from Python. |
-| `scripts/` | Test vectors, detection report, loss experiment, fake-alert sender, trace export. |
-
-## Packet format
-
-All packets share an 11-byte header and end with an 8-byte integrity tag
-(HMAC-SHA256 with the device key, truncated). Big-endian.
-
-| Packet | Bytes | Fields after the header |
-|---|---|---|
-| Header | 11 | type (1) · device ID (4) · message ID (2) · unix time (4) |
-| Flash alert | 30 | lat ×1e7 (4) · lon ×1e7 (4) · flags (1: impact, rollover, sudden stop, GPS stale, manual SOS) · seq (1) · retry (1) · tag (8) |
-| Full report | 33 | peak g ×100 (2) · speed before ×10 (2) · tilt ° (1) · vehicle type (1) · occupants (1) · hazardous cargo (1) · battery % (1) · speed after (1) · detection ms (2) · seq (1) · retry (1) · tag (8) |
-| Acknowledgement | 25 | status (1: received, dispatched, volunteer accepted, stand by) · ETA min (1) · responder ID (4) · tag (8) |
-
-Retries keep the same message ID, so the station merges copies from satellite, gateway
-and relay into one alert. A volunteer's Accept is signed with the volunteer's own key;
-the crashed box shows it as "help coming" but keeps resending on satellite until the
-ground station itself confirms, because only that confirmation is signed with the box's key.
-
-**Confirmation over the relay.** When a copy of the alert reaches the station through a
-volunteer (store and forward) or a LoRa gateway, the station returns its signed
-confirmation in the HTTP reply. The carrier broadcasts it over LoRa (repeated every 5 s
-for a minute). The carrier cannot forge or change it, because it is signed with the
-crashed box's own key, so the box stops resending exactly as if it had come by satellite.
-In the field this reaches the car when the carrier is back in LoRa range (for example
-arriving at the scene) or when any gateway in range has it.
-
-## Tests
-
-```bash
-pytest -q                     # 108 tests: protocol, tamper rejection, detection, links, ground station, API
-make -C firmware/test         # C encoder vs Python vectors, byte for byte (gcc + OpenSSL headers)
+```powershell
+python -m resqbox.demo --open
+python -m resqbox.demo --story sat-blocked --open
+python -m pytest -q
 python scripts/detection_report.py
 python scripts/loss_experiment.py --runs 1000
-python scripts/send_fake_alert.py   # with the demo running: forged packets must be rejected
 ```
 
-## Results so far (simulation only)
+`--story` can be `main`, `sat-blocked`, `lossy`, `no-volunteer` or `false-alarm`. While the classic demo is running, `python scripts/send_fake_alert.py` sends forged packets to check they are rejected. The C packet test needs gcc and OpenSSL headers: `make -C firmware/test`.
 
-These come from simulated data. They check that the logic does what it should; they say
-nothing yet about real-world accuracy. The real results table is filled in Phase 4 from
-bench, toy-car and road runs.
-
-**Crash detection, 20 noise seeds per scenario** (`scripts/detection_report.py`, real-car thresholds):
-
-| Scenario | Is a crash? | Flagged | Median decision time | What the box does |
-|---|---|---|---|---|
-| Frontal crash, 60 km/h, 9 g | yes | 20/20 | 1.0 s | alert after 15 s window |
-| Rollover, 50 km/h | yes | 20/20 | 2.0 s | alert after 15 s window |
-| Two-wheeler fall, 40 km/h | yes | 20/20 | 2.0 s | alert after 15 s window |
-| Pothole, 50 km/h, 5 g spike | no | 0/20 | – | nothing |
-| Hard braking, 0.9 g from 60 km/h | no | 0/20 | – | nothing |
-| Speed breaker | no | 0/20 | – | nothing |
-| Door slam | no | 0/20 | – | nothing |
-| Box knocked onto its side while parked | no | 0/20 | – | nothing (was 20/20 false flags in v0.1) |
-| Parked car hit side-on, 13 g | yes | 20/20 | 0.0 s | alert after 15 s window (severe-impact rule) |
-
-**Delivery under satellite loss** (`scripts/loss_experiment.py`, 1000 crashes per row,
-design-doc timers: resend every 30 s, 10-60 s delay each way, give up after 10 min):
-
-| Loss each way | Reached station | Median to station | Confirmed back at box | Median to confirmation | 95th pct | Avg transmissions |
-|---|---|---|---|---|---|---|
-| 0% | 100% | 35 s | 100% | 68 s | 97 s | 2.7 |
-| 10% | 100% | 38 s | 100% | 73 s | 120 s | 3.0 |
-| 30% | 100% | 44 s | 100% | 89 s | 191 s | 3.8 |
-| 50% | 100% | 54 s | 100% | 132 s | 369 s | 5.9 |
-
-**Fake alerts** (`scripts/send_fake_alert.py`): wrong key, altered location, unregistered
-device and truncated packet were all rejected; no alert was created.
-
-## Known limitations and failures
-
-- **Fixed in v0.2: a box that falls on its side while parked** used to be flagged every
-  time (impact + tilt). Rollover now needs recent motion. Trade-off: a parked car that is
-  hit and rolled by another vehicle only alerts if the impact is severe (≥12 g), since
-  impact alone below that is not enough.
-- **Thresholds are design targets, not validated.** 4 g impact, 60° rollover and
-  20→3 km/h stop come from the design doc. The sensor traces are synthetic shapes.
-  Nothing has been tested on a real vehicle.
-- **The satellite link is simulated.** It models delay, loss and size only, not any real
-  service, coverage, cost or licensing (satellite devices need DoT permission in India).
-- **Fixed in v0.2: with the satellite blocked, the car now gets the station's
-  confirmation** through the volunteer or gateway that carried the alert. It still
-  needs that carrier to come back within LoRa range; if nobody does, the box keeps
-  resending until its battery floor.
-- **With the satellite blocked and no volunteer accepting, nothing gets through** unless
-  a LoRa gateway is in range. The relay depends on a volunteer pressing Accept.
-- **Volunteer nodes cannot check the alert's tag** (they don't hold the box's key);
-  the ground station does. A forged LoRa alert could make a volunteer's screen light up.
-  A public-key signature would fix this at the cost of a bigger packet.
-- **Demo keys are derived from the device ID** (`demo_key()`), for convenience only.
-  Real devices need a random per-device key provisioned at the factory.
-- Volunteer positions are a fixed list plus heartbeats; vehicles in a dead zone cannot
-  report where they are, so ranking uses their last known position.
-- ETA is straight-line distance × 1.5 at 35 km/h from mock ambulance bases.
-
-## Timers
-
-| | Demo profile | Real profile (design doc) |
-|---|---|---|
-| Cancel window | 15 s | 15 s |
-| Box resend interval | 5 s | 30 s |
-| Alert next volunteer if nobody accepted | 20 s | 2 min |
-| Flag to a human dispatcher | 35 s | 3 min |
-
-`python -m resqbox.ground_station --profile real` and `python -m resqbox.blackbox --profile real`.
-
-## Running pieces separately
+<details>
+<summary><b>Run each part as a separate program</b></summary>
 
 ```bash
 python -m resqbox.lora_air --range-km 5 --sf 9
 python -m resqbox.satsim --loss 0.3 --delay 10 60
 python -m resqbox.ground_station --profile demo --db resqbox.db
 python -m resqbox.volunteer --id 56000101 --policy ask --network-after 30
-python -m resqbox.blackbox --scenario rollover --interactive        # ENTER cancels during the window
-python -m resqbox.blackbox --sos                                     # manual SOS button
+python -m resqbox.blackbox --scenario rollover --interactive
+python -m resqbox.blackbox --sos
 ```
 
-Ports: dashboard 8000, satellite uplink 9001 / downlink 9002 / control 9003,
-ground-station satellite terminal 9100, LoRa channel 9200 / control 9201.
+Ports: dashboard 8000, satellite uplink 9001 / downlink 9002 / control 9003, ground-station satellite terminal 9100, LoRa channel 9200 / control 9201. Use `--profile real` for the real-world timers.
 
-## Credits
+| Timer | Demo profile | Real profile |
+|---|---|---|
+| Cancel window | 15 s | 15 s |
+| Box resend interval | 5 s | 30 s |
+| Ask next volunteer if nobody accepted | 20 s | 2 min |
+| Flag a human dispatcher | 35 s | 3 min |
 
-OSRM (Open Source Routing Machine, public demo server, for real road geometry), FastAPI and Uvicorn, Starlette, Pydantic, HTTPX, SQLite, Leaflet 1.9.4 (BSD-2, vendored in
-`resqbox/ground_station/static/vendor/leaflet`), OpenStreetMap map tiles and data
-(© OpenStreetMap contributors, ODbL), OpenSSL (C test only), pytest. LoRa time-on-air
-formula from Semtech AN1200.13. Demo location: Kolli Hills ghat road, Tamil Nadu;
-ambulance bases in the demo are mock positions, not real 108 bases.
+</details>
+
+<details>
+<summary><b>Deploy your own copy on Render (free)</b></summary>
+
+1. Fork this repository.
+2. On [Render](https://render.com): **New → Blueprint**, pick the repository and confirm. Render reads `render.yaml`, installs the requirements and starts `python -m resqbox.sim --host 0.0.0.0 --port $PORT`.
+3. When it shows **Live**, open the `https://<name>.onrender.com` address.
+
+Each visitor gets a separate simulation (up to 25 at once, idle ones dropped after 30 minutes; `/healthz` reports how many). A free service sleeps when idle, so open it a few minutes before a presentation. Nothing is stored between restarts.
+
+</details>
+
+---
+
+## 🔧 Building the hardware
+
+The software was built first so the hardware build only has to swap the simulated parts for real ones. The detection code and packet format are written to move to the ESP32 unchanged (the C packet code is already tested byte for byte against Python).
+
+### Prototype parts list (about ₹8,000 – 10,000)
+
+| Part | Qty | Purpose | Approx. cost |
+|---|---|---|---|
+| ESP32 LoRa board with OLED, **868 MHz** (e.g. Heltec WiFi LoRa 32 V3) | 3 | Black box, volunteer vehicle, ground gateway | ₹1,800 – 2,500 each |
+| MPU6050 accelerometer + gyroscope (set to ±16 g) | 1–2 | Impact and rollover | ₹150 |
+| NEO-6M / NEO-M8N GPS module | 1–2 | Location and speed | ₹350 – 800 |
+| Buzzer, push buttons, red / amber / green LEDs | set | Cancel window, SOS, status | ₹100 |
+| LiPo battery + TP4056 charger | 1 | Backup power | ₹300 |
+| ABS enclosure | 1 | Black box case | ₹200 |
+| Breadboard, jumper wires | set | Prototyping | ₹200 |
+| Toy car / RC car | 1 | Crash and rollover tests | ₹300 – 600 |
+
+> ⚠️ **Use the 865–867 MHz band in India.** Buy 868 MHz boards, not 433 MHz or 915 MHz.
+
+### Wiring the black box (proposed)
+
+<p align="center"><img src="docs/images/wiring.png" alt="Black box wiring: MPU6050, GPS, battery, buzzer, cancel button and LEDs on a Heltec WiFi LoRa 32 V3" width="100%"></p>
+
+<sub>Pins are a starting plan. Check them against the pinout of the exact board you buy before soldering. The diagrams are drawn from <code>docs/diagrams/diagrams.html</code>.</sub>
+
+### Firmware plan
+
+- **Toolchain:** PlatformIO + Arduino-ESP32.
+- **Libraries:** RadioLib (LoRa), TinyGPSPlus (GPS), an MPU6050 library, mbedTLS (HMAC-SHA256, built into the ESP32 SDK).
+- **Port:** `resqbox/detection.py` → C (it uses no numpy on purpose), and use `firmware/include/resqbox_protocol.h` as is.
+- **Radio:** SF9–SF10, 125 kHz on the road for range; SF7 on the bench for speed. A 30-byte alert takes well under half a second on air at SF9.
+- **Satellite:** simulated by the ground gateway until a licensed satellite IoT service is chosen (satellite devices need DoT permission in India).
+
+### Build phases
+
+| Phase | Goal |
+|---|---|
+| 0 | Order parts, set up PlatformIO, team roles |
+| 1 | ✅ Software prototype: detection, packets, simulated links, ground station, simulation |
+| 2 | Sensors on the bench: read MPU6050 + GPS, run detection on the ESP32 |
+| 3 | Two boards talking over LoRa: alert, Accept, acknowledgement |
+| 4 | Full loop: box → LoRa → gateway → ground station → confirmation; toy-car crash tests |
+| 5 | Range and reliability tests: distance, terrain, night, rain, packet loss |
+| 6 | Enclosure, battery backup, power-loss test |
+| 7 | Demo video, results table, pitch deck |
+
+### Test plan for the hardware
+
+- 20 crash runs (toy car impact, rollover) and 20 non-crash runs (drops, bumps, braking): detection and false-alarm rate.
+- Time from impact to alert, and to confirmation.
+- LoRa range in open ground, town and hills; packet loss at each distance.
+- Satellite path blocked: does the relay get the alert out and the confirmation back?
+- Night and rain runs, and a forged-alert test.
+- Every failure goes into the results table, not just the successes.
+
+---
+
+## 📊 Results so far
+
+> These come from the **software prototype with simulated data**. They show the logic does what it should; they say nothing yet about real-world accuracy. Real results will come from bench, toy-car and road tests in phases 4–5.
+
+### Crash detection: 20 runs per scenario
+
+| Scenario | Real crash? | Flagged | Decision time |
+|---|---|---|---|
+| Frontal crash, 60 km/h, 9 g | ✅ yes | **20 / 20** | 1.0 s |
+| Rollover, 50 km/h | ✅ yes | **20 / 20** | 2.0 s |
+| Two-wheeler fall, 40 km/h | ✅ yes | **20 / 20** | 2.0 s |
+| Parked car hit side-on, 13 g | ✅ yes | **20 / 20** | 0.0 s |
+| Pothole, 5 g spike | ❌ no | **0 / 20** | – |
+| Hard braking, 0.9 g | ❌ no | **0 / 20** | – |
+| Speed breaker | ❌ no | **0 / 20** | – |
+| Door slam | ❌ no | **0 / 20** | – |
+| Box knocked over while parked | ❌ no | **0 / 20** | – (was 20 / 20 false alarms in v0.1; fixed) |
+
+### Delivery under satellite loss: 1,000 crashes per row, real-world timers
+
+| Loss each way | Reached station | Median time to station | Median time to confirmation | 95th percentile | Avg. transmissions |
+|---|---|---|---|---|---|
+| 0% | **100%** | 35 s | 68 s | 97 s | 2.7 |
+| 10% | **100%** | 38 s | 73 s | 120 s | 3.0 |
+| 30% | **100%** | 44 s | 89 s | 191 s | 3.8 |
+| 50% | **100%** | 54 s | 132 s | 369 s | 5.9 |
+
+Resending until confirmed means even at **50% loss every alert got through**; loss only costs time.
+
+### Security and the simulation
+
+- 🔐 **Fake alerts: 4 / 4 rejected** (wrong key, altered location, unregistered device, truncated packet).
+- 🗺️ **Dead-zone rollover with the satellite blocked:** confirmed back at the car through the LoRa relay about **6 s after SEND NOW**.
+- ⏳ **Minutes saved** in sample runs: about **19 – 27 minutes** to alert. Golden-hour view: about **54 min** from crash to hospital with resQbox vs. about **81 min** without (based on the on-screen assumptions: 15 min until someone finds the crash, driving to signal at 40 km/h, 3 min call).
+- 🧪 **108 automated tests pass**, and the C packet code matches Python byte for byte.
+
+### Known limitations (reported honestly)
+
+- Detection thresholds are design targets and **haven't been validated on a real vehicle**; the sensor traces are synthetic.
+- The satellite link is a **model** (delay, loss, size, passes), not a real service, cost or licence.
+- A parked car hit by another vehicle only alerts if the impact is **≥ 12 g**.
+- With the satellite blocked, LoRa off or no vehicle in range, **nothing gets out** until something changes; the box keeps resending.
+- Volunteer units can't verify an alert's tag (only the station holds the keys), so a forged LoRa alert could light up a driver's screen. Public-key signatures would fix this at the cost of bigger packets.
+- Demo device keys are derived from the device ID for convenience; real units need a random key provisioned at the factory.
+- Ambulance ETAs use mock bases and simple distance-based estimates.
+
+---
+
+## 🛡️ Responsible design
+
+| Concern | How resQbox handles it |
+|---|---|
+| **False alarms** | 2-of-3 sensor vote, rollover only counts when moving, 15 s cancel window, pothole / braking / door slam tested as non-crashes |
+| **Trust** | Every packet carries an HMAC tag; the station rejects forged or altered alerts; only the station's signed confirmation stops resending |
+| **Privacy** | No continuous tracking: the box sends location **only** after a crash or SOS |
+| **Volunteers** | Accepting is optional; helpers are protected by India's Good Samaritan rules; the official ambulance is sent regardless |
+| **Power & survival** | Backup battery, mounted away from crumple zones, low-power radio |
+| **Deployment** | Start with government buses, trucks and ambulances (they already carry AIS-140 hardware and drive these roads daily), then fleets and private vehicles. Every equipped vehicle is also a relay for everyone else. |
+
+## 🚀 Roadmap
+
+- [x] Packet format in Python and C, with matching test vectors
+- [x] Crash detection with false-alarm rejection
+- [x] Simulated LoRa and satellite links, store-and-forward, multi-hop relay
+- [x] Ground station with dispatch, escalation and live dashboard
+- [x] Interactive map simulation, deployed online
+- [ ] ESP32 hardware build and toy-car crash tests
+- [ ] Field range tests on a ghat road (day, night, rain)
+- [ ] Real satellite IoT service (licensed in India)
+- [ ] Public-key signatures so volunteer units can verify alerts
+- [ ] Integration pilot with a 108 / 1033 control room
+
+## 👥 Team
+
+| Name | Role |
+|---|---|
+| VIROSHAN | Idea, system design, software prototype |
+| *to be added* | Firmware and sensors |
+| *to be added* | Radio and volunteer node |
+| *to be added* | Testing, video and pitch |
+
+## 📚 Credits and sources
+
+**Software:** FastAPI, Uvicorn, Starlette, Pydantic, HTTPX, SQLite, pytest, Leaflet 1.9.4 (BSD-2, vendored), OpenStreetMap tiles and data (© OpenStreetMap contributors, ODbL), OSRM public demo router (road geometry), OpenSSL (C test only). LoRa time-on-air from Semtech AN1200.13. Built with help from Claude (Anthropic).
+
+**Facts used in the problem statement:** CoERS, IIT Madras (hackathon page); PIB / News on AIR (14 Sep 2026); Business Standard (13 Aug 2026); IHMCL ATMS material; BIRAC AIS-140 material; howtosurvive.in; TechPP / Ovantica; Gizmochina. The figures are as reported by these sources at the time of writing.
+
+---
+
+<div align="center">
+
+**resQbox: because in a dead zone, the 10-minute clock never starts.**
+
+[▶ Open the live simulation](https://resqbox.onrender.com)
+
+</div>
