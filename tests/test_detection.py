@@ -5,7 +5,7 @@ from resqbox.protocol import CrashFlags
 from resqbox.sensors import SCENARIOS, replay
 
 
-@pytest.mark.parametrize("name", ["frontal_crash", "rollover", "two_wheeler_fall"])
+@pytest.mark.parametrize("name", ["frontal_crash", "rollover", "two_wheeler_fall", "parked_car_hit"])
 @pytest.mark.parametrize("seed", range(5))
 def test_crashes_are_detected(name, seed):
     tr = SCENARIOS[name](seed=seed)
@@ -15,17 +15,29 @@ def test_crashes_are_detected(name, seed):
     assert CrashFlags.IMPACT in evt.flags
 
 
-@pytest.mark.parametrize("name", ["pothole", "hard_brake", "speed_breaker", "door_slam"])
+@pytest.mark.parametrize("name", ["pothole", "hard_brake", "speed_breaker", "door_slam", "dropped_on_seat"])
 @pytest.mark.parametrize("seed", range(5))
 def test_non_crashes_are_ignored(name, seed):
     assert replay(SCENARIOS[name](seed=seed), CrashDetector()) is None
 
 
-def test_known_weak_spot_dropped_box_is_flagged():
-    """Documented limitation: a box falling on its side while parked looks like impact + rollover.
-    The cancel window is the mitigation. If this test starts failing, update the README."""
-    evt = replay(SCENARIOS["dropped_on_seat"](), CrashDetector())
+def test_box_tipped_over_while_parked_is_ignored():
+    """v0.1 flagged this every time (impact + tilt). Rollover now needs recent motion."""
+    for seed in range(10):
+        assert replay(SCENARIOS["dropped_on_seat"](seed=seed), CrashDetector()) is None
+
+
+def test_rollover_still_counts_without_gps():
+    """No GPS fix at all (antenna destroyed): motion unknown, so rollover is allowed."""
+    tr = SCENARIOS["rollover"]()
+    tr.gps = []
+    evt = replay(tr, CrashDetector())
     assert evt is not None and CrashFlags.ROLLOVER in evt.flags
+
+
+def test_parked_car_hit_hard_is_still_detected():
+    evt = replay(SCENARIOS["parked_car_hit"](), CrashDetector())
+    assert evt is not None and CrashFlags.IMPACT in evt.flags
 
 
 def test_one_check_alone_is_not_enough():

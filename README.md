@@ -31,10 +31,10 @@ volunteer vehicles and then the black box, and crashes the car about 6 seconds l
 | Story | Command | What you see |
 |---|---|---|
 | Main | `python -m resqbox.demo` | Crash, 15 s cancel window, alert on LoRa + satellite (10% loss). Bus accepts, milk van declines, cab is told to stand by. Ambulance dispatched (mock), confirmation back to the car, green light. |
-| Satellite blocked | `--story sat-blocked` | No sky view. The bus accepts over LoRa, carries the alert, and uploads it when it reaches coverage. The station gets it with no satellite at all. |
+| Satellite blocked | `--story sat-blocked` | No sky view. The bus accepts over LoRa, carries the alert, and uploads it when it reaches coverage 25 s later. The station hands the bus its signed confirmation, the bus broadcasts it over LoRa, and the car goes green with no satellite at all. |
 | Heavy loss | `--story lossy` | 50% satellite loss each way. The box resends every 5 s until a confirmation gets through; every duplicate is merged into one alert. |
 | Nobody accepts | `--story no-volunteer` | Drivers decline. The station moves down the volunteer list, then raises a red "dispatcher needed" banner. |
-| False alarms | `--story false-alarm` | A pothole is ignored. The box knocked off its mount is flagged, then the driver cancels it in the 15 s window. Nothing is sent. |
+| False alarms | `--story false-alarm` | A pothole is ignored, the box knocked onto its side while parked is ignored, and a real crash is cancelled by the driver in the 15 s window. Nothing is sent. |
 
 On the dashboard you can change satellite loss or block the satellite live, and press
 **Accept (app)** next to a volunteer to simulate a phone-app accept.
@@ -56,8 +56,8 @@ On the dashboard you can change satellite loss or block the satellite live, and 
 | Folder / module | What it is |
 |---|---|
 | `resqbox/protocol.py` | Packet format: 30-byte flash alert, 33-byte full report, 25-byte acknowledgement. Encoder, decoder, truncated HMAC-SHA256 tag. |
-| `resqbox/detection.py` | Impact, rollover and sudden-stop checks, two-of-three vote (or one severe impact), 5 s pre-crash buffer, 15 s cancel window. No numpy, written to port to C. |
-| `resqbox/sensors.py` | Simulated 100 Hz IMU + 1 Hz GPS traces for 8 scenarios; CSV load/save for real recordings. |
+| `resqbox/detection.py` | Impact, rollover and sudden-stop checks, two-of-three vote (or one severe impact), 5 s pre-crash buffer, 15 s cancel window. Rollover only counts if the vehicle was moving (≥10 km/h in the 10 s before the tilt, or no GPS fix to tell). No numpy, written to port to C. |
+| `resqbox/sensors.py` | Simulated 100 Hz IMU + 1 Hz GPS traces for 9 scenarios; CSV load/save for real recordings. |
 | `resqbox/blackbox.py` | Virtual black box: replays a trace through the detector, cancel window, sends on both links, retries until the ground station confirms. |
 | `resqbox/volunteer.py` | Virtual volunteer node (Accept/Decline, stand-by, store and forward) or LoRa gateway (`--role gateway`). |
 | `resqbox/lora_air.py` | Simulated LoRa channel: range-limited broadcast, real time-on-air (Semtech formula), random loss. |
@@ -84,10 +84,18 @@ and relay into one alert. A volunteer's Accept is signed with the volunteer's ow
 the crashed box shows it as "help coming" but keeps resending on satellite until the
 ground station itself confirms, because only that confirmation is signed with the box's key.
 
+**Confirmation over the relay.** When a copy of the alert reaches the station through a
+volunteer (store and forward) or a LoRa gateway, the station returns its signed
+confirmation in the HTTP reply. The carrier broadcasts it over LoRa (repeated every 5 s
+for a minute). The carrier cannot forge or change it, because it is signed with the
+crashed box's own key, so the box stops resending exactly as if it had come by satellite.
+In the field this reaches the car when the carrier is back in LoRa range (for example
+arriving at the scene) or when any gateway in range has it.
+
 ## Tests
 
 ```bash
-pytest -q                     # 68 tests: protocol, tamper rejection, detection, links, ground station, API
+pytest -q                     # 82 tests: protocol, tamper rejection, detection, links, ground station, API
 make -C firmware/test         # C encoder vs Python vectors, byte for byte (gcc + OpenSSL headers)
 python scripts/detection_report.py
 python scripts/loss_experiment.py --runs 1000
@@ -111,7 +119,8 @@ bench, toy-car and road runs.
 | Hard braking, 0.9 g from 60 km/h | no | 0/20 | – | nothing |
 | Speed breaker | no | 0/20 | – | nothing |
 | Door slam | no | 0/20 | – | nothing |
-| Box knocked off its mount while parked | no | **20/20** | 1.6 s | **false flag: driver must press Cancel** |
+| Box knocked onto its side while parked | no | 0/20 | – | nothing (was 20/20 false flags in v0.1) |
+| Parked car hit side-on, 13 g | yes | 20/20 | 0.0 s | alert after 15 s window (severe-impact rule) |
 
 **Delivery under satellite loss** (`scripts/loss_experiment.py`, 1000 crashes per row,
 design-doc timers: resend every 30 s, 10-60 s delay each way, give up after 10 min):
@@ -128,18 +137,21 @@ device and truncated packet were all rejected; no alert was created.
 
 ## Known limitations and failures
 
-- **A box that falls on its side while parked is flagged as a crash** (impact + tilt).
-  Only the cancel window stops it. Fix ideas: require speed above a floor for the
-  rollover vote, or check the mount switch.
+- **Fixed in v0.2: a box that falls on its side while parked** used to be flagged every
+  time (impact + tilt). Rollover now needs recent motion. Trade-off: a parked car that is
+  hit and rolled by another vehicle only alerts if the impact is severe (≥12 g), since
+  impact alone below that is not enough.
 - **Thresholds are design targets, not validated.** 4 g impact, 60° rollover and
   20→3 km/h stop come from the design doc. The sensor traces are synthetic shapes.
   Nothing has been tested on a real vehicle.
 - **The satellite link is simulated.** It models delay, loss and size only, not any real
   service, coverage, cost or licensing (satellite devices need DoT permission in India).
-- **With the satellite blocked, the car never hears a ground-station confirmation.**
-  The relay gets the alert to the station, but the confirmation can only come back by
-  satellite, so the box keeps resending until its battery floor. It does show the
-  volunteer's Accept heard over LoRa.
+- **Fixed in v0.2: with the satellite blocked, the car now gets the station's
+  confirmation** through the volunteer or gateway that carried the alert. It still
+  needs that carrier to come back within LoRa range; if nobody does, the box keeps
+  resending until its battery floor.
+- **With the satellite blocked and no volunteer accepting, nothing gets through** unless
+  a LoRa gateway is in range. The relay depends on a volunteer pressing Accept.
 - **Volunteer nodes cannot check the alert's tag** (they don't hold the box's key);
   the ground station does. A forged LoRa alert could make a volunteer's screen light up.
   A public-key signature would fix this at the cost of a bigger packet.

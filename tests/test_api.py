@@ -14,7 +14,7 @@ def test_relay_ingest_and_state():
     with TestClient(create_app("demo", ":memory:")) as c:
         raw = FlashAlert(DEV, 77, int(time.time()), 11.2612, 78.3221, CrashFlags.IMPACT | CrashFlags.ROLLOVER).encode(demo_key(DEV))
         r = c.post("/api/ingest", json={"hex": raw.hex(), "path": "relay", "via": "bus"}).json()
-        assert r["ok"] and not r["duplicate"]
+        assert r["ok"] and not r["duplicate"] and len(bytes.fromhex(r["ack_hex"])) == 25
         r2 = c.post("/api/ingest", json={"hex": raw.hex(), "path": "gateway"}).json()
         assert r2["duplicate"]
         s = c.get("/api/state").json()

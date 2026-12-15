@@ -56,6 +56,14 @@ def _half_sine(t, t0, width, peak):
     return 0.0
 
 
+def parked_car_hit(seed=9, at=6.0, duration=14.0) -> Trace:
+    """Parked car struck hard by another vehicle (no driver input, speed 0)."""
+    rng = random.Random(seed)
+    imu = _imu(duration, rng, lambda t: (_half_sine(t, at, 0.1, 13.0), _half_sine(t, at, 0.1, 4.0), 0.0))
+    gps = _speed_profile(duration, lambda t: 0.0)
+    return Trace("parked_car_hit", True, "parked car hit side-on by a truck: 13 g, never moving", imu, gps, at)
+
+
 def frontal_crash(seed=1, speed=60.0, peak_g=9.0, at=10.0, duration=20.0) -> Trace:
     rng = random.Random(seed)
     imu = _imu(duration, rng, lambda t: (-_half_sine(t, at, 0.12, peak_g), 0.0, 0.3 * _half_sine(t, at, 0.12, peak_g / 3)))
@@ -115,8 +123,8 @@ def door_slam(seed=7, at=5.0, duration=10.0) -> Trace:
 
 
 def dropped_on_seat(seed=8, at=5.0, duration=12.0) -> Trace:
-    """KNOWN WEAK SPOT: box falls on its side while parked. Impact + tilt both fire,
-    so the detector flags it. The cancel window is what stops a false alert here."""
+    """Box falls on its side while parked: an impact spike and a lasting 90° tilt.
+    Was a false flag in v0.1; now ignored because rollover needs recent motion."""
     rng = random.Random(seed)
     imu = _imu(duration, rng, lambda t: (0.0, 0.0, -1.0 if at - 0.3 <= t < at else 0.0) if t < at else (0.0, _half_sine(t, at, 0.03, 4.5), 0.0),
                lambda t: (0.0, 0.0 if t < at else math.pi / 2))
@@ -133,6 +141,7 @@ SCENARIOS = {
     "speed_breaker": speed_breaker,
     "door_slam": door_slam,
     "dropped_on_seat": dropped_on_seat,
+    "parked_car_hit": parked_car_hit,
 }
 
 

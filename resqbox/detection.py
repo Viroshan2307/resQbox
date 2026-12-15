@@ -26,7 +26,9 @@ class DetectorConfig:
     impact_min_samples: int = 2      # ...if it lasts at least this many samples (20 ms)
     severe_impact_g: float = 12.0    # one check alone is enough above this
     rollover_deg: float = 60.0       # gravity tilt past this...
-    rollover_hold_s: float = 1.5     # ...held this long
+    rollover_hold_s: float = 1.5     # ...held this long...
+    motion_floor_kmh: float = 10.0   # ...and only if the vehicle was moving at least this fast
+    motion_lookback_s: float = 10.0  # ...in the seconds before the tilt began (no GPS = allowed)
     tilt_lpf_alpha: float = 0.05     # low-pass for the gravity estimate
     stop_from_kmh: float = 20.0      # sudden stop: from above this speed...
     stop_to_kmh: float = 3.0         # ...to below this...
@@ -38,7 +40,7 @@ class DetectorConfig:
     @classmethod
     def bench(cls) -> "DetectorConfig":
         """Toy-car / trolley profile: lower g, lower speeds."""
-        return cls(impact_g=1.8, severe_impact_g=6.0, stop_from_kmh=4.0, stop_to_kmh=0.8)
+        return cls(impact_g=1.8, severe_impact_g=6.0, stop_from_kmh=4.0, stop_to_kmh=0.8, motion_floor_kmh=2.0)
 
 
 @dataclass
@@ -71,7 +73,7 @@ class CrashDetector:
         self.cfg = cfg or DetectorConfig()
         n = int(self.cfg.pre_crash_s * self.cfg.sample_hz)
         self.buffer: deque[Sample] = deque(maxlen=n)
-        self.gps: deque[tuple[float, float]] = deque(maxlen=int(self.cfg.stop_within_s) + 8)
+        self.gps: deque[tuple[float, float]] = deque(maxlen=int(max(self.cfg.stop_within_s, self.cfg.motion_lookback_s)) + 10)
         self._grav = [0.0, 0.0, 1.0]
         self._over_count = 0
         self._tilt_since: float | None = None
@@ -120,7 +122,7 @@ class CrashDetector:
         if self.tilt_deg >= c.rollover_deg:
             if self._tilt_since is None:
                 self._tilt_since = s.t
-            elif s.t - self._tilt_since >= c.rollover_hold_s:
+            elif s.t - self._tilt_since >= c.rollover_hold_s and self._was_moving(self._tilt_since):
                 self.last_rollover_t = s.t
         else:
             self._tilt_since = None
@@ -128,6 +130,14 @@ class CrashDetector:
         if self.fired:
             return None
         return self._vote(s.t)
+
+    def _was_moving(self, t_tilt: float) -> bool:
+        """A vehicle at rest does not roll over by itself: a box knocked onto its side
+        in a parked car tilts too. Require motion before the tilt began. If there is no
+        GPS fix in the window (antenna damaged, tunnel) we cannot tell, so allow it."""
+        c = self.cfg
+        window = [v for (tg, v) in self.gps if t_tilt - c.motion_lookback_s <= tg <= t_tilt]
+        return not window or max(window) >= c.motion_floor_kmh
 
     # --- decision -------------------------------------------------------
     def _recent(self, t_evt: float | None, now: float) -> bool:

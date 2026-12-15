@@ -32,16 +32,17 @@ STORIES = {
         about="Car crash on the ghat road. Alert goes out on satellite (10% loss) and LoRa. The bus accepts, "
               "the milk van declines, the cab is told to stand by. The station confirms back to the car.",
         sat=["--loss", "0.1", "--delay", "3", "8"],
-        volunteers=[[BUS, "--policy", "accept", "--react", "5", "--network-after", "30"],
+        volunteers=[[BUS, "--policy", "accept", "--react", "5", "--network-after", "20"],
                     [VAN, "--policy", "decline", "--react", "3"],
                     [CAB, "--policy", "accept", "--react", "9", "--network-after", "0"]],
         box=["--scenario", "frontal_crash"]),
     "sat-blocked": dict(
         about="Satellite blocked (deep cutting / tree cover). The bus accepts over LoRa, carries the alert "
-              "and uploads it when it reaches coverage 25 s later. The car gets no satellite confirmation.",
+              "and uploads it when it reaches coverage 25 s after accepting, then broadcasts the station's signed "
+              "confirmation back over LoRa, so the car stops resending without any satellite.",
         sat=["--blocked", "--delay", "3", "8"],
         volunteers=[[BUS, "--policy", "accept", "--react", "4", "--network-after", "25"]],
-        box=["--scenario", "rollover", "--max-retries", "8"]),
+        box=["--scenario", "rollover", "--max-retries", "12"]),
     "lossy": dict(
         about="50% satellite loss each way. The box resends every 5 s until a confirmation gets through; "
               "the station merges every duplicate into one alert.",
@@ -56,12 +57,13 @@ STORIES = {
         volunteers=[[BUS, "--policy", "decline", "--react", "4"], [VAN, "--policy", "decline", "--react", "6"]],
         box=["--scenario", "frontal_crash", "--hazmat"]),
     "false-alarm": dict(
-        about="A pothole at 50 km/h (ignored by the detector), then the box knocked off its mount while "
-              "parked (flagged, then cancelled by the driver in the 15 s window). Nothing is sent.",
+        about="A pothole at 50 km/h, then the box knocked onto its side while parked (ignored: rollover needs "
+              "recent motion), then a real crash that the driver cancels in the 15 s window. Nothing is sent.",
         sat=["--delay", "3", "6"],
         volunteers=[[BUS, "--policy", "accept"]],
         box=["--scenario", "pothole"],
-        box2=["--scenario", "dropped_on_seat", "--cancel-after", "6"]),
+        box2=["--scenario", "dropped_on_seat"],
+        box3=["--scenario", "frontal_crash", "--cancel-after", "6"]),
 }
 
 
@@ -124,9 +126,10 @@ def main(argv=None):
         summary = a.summary or str(Path(tempfile.gettempdir()) / "resqbox_summary.json")
         box = spawn("resqbox.blackbox", *story["box"], "--summary", summary)
         box.wait()
-        if "box2" in story:
-            time.sleep(2)
-            spawn("resqbox.blackbox", *story["box2"]).wait()
+        for extra in ("box2", "box3"):
+            if extra in story:
+                time.sleep(2)
+                spawn("resqbox.blackbox", *story[extra]).wait()
         if a.exit_when_done:
             time.sleep(a.after)
         else:

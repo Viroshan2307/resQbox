@@ -91,7 +91,9 @@ class VirtualBlackBox:
                 self.ground_ack = ack
                 self.summary["ground_ack_t"] = time.time()
                 self.summary["eta_min"] = ack.eta_min
-                log.good(f"GROUND STATION CONFIRMED via {via}: ambulance dispatched, ETA {ack.eta_min} min")
+                self.summary["confirmed_via"] = "satellite" if via == "satellite" else "LoRa relay"
+                how = via if via == "satellite" else "LoRa (station-signed confirmation carried by a volunteer/gateway)"
+                log.good(f"GROUND STATION CONFIRMED via {how}: ambulance dispatched, ETA {ack.eta_min} min")
                 log.good("LED: steady GREEN   BUZZER: confirmation tone   (resending stopped)")
                 self.confirmed.set()
         else:

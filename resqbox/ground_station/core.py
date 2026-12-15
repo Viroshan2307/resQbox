@@ -119,7 +119,8 @@ class GroundStation:
             # The box is still resending, so it has not heard our confirmation: send it again.
             if path == "satellite" or existing["acks_sent"] == 0:
                 self._confirm(existing)
-            return {"ok": True, "alert_id": existing["id"], "duplicate": True}
+            return {"ok": True, "alert_id": existing["id"], "duplicate": True,
+                    **self._relay_confirmation(existing["id"], path)}
 
         flags = flag_names(a.flags)
         cur = self.db.x(
@@ -137,7 +138,7 @@ class GroundStation:
             self.db.update_alert(aid, report=report)
             self.db.event(aid, "report", "Full report had arrived just before the alert; attached")
         self._dispatch(aid, report)
-        return {"ok": True, "alert_id": aid, "duplicate": False}
+        return {"ok": True, "alert_id": aid, "duplicate": False, **self._relay_confirmation(aid, path)}
 
     def _dispatch(self, aid: int, report: dict | None):
         alert = self.db.alert(aid)
@@ -160,10 +161,28 @@ class GroundStation:
         self.db.event(aid, "handoff", f"Handed off to {service} ({dispatch.SERVICES[service]}) [MOCK]")
         log.info(f"MOCK hand-off -> {service}: alert #{aid}")
 
-    def _confirm(self, alert: dict):
+    def _ack_bytes(self, alert: dict) -> bytes:
         ack = Ack(alert["device_id"], alert["msg_id"], int(self.clock()), AckStatus.DISPATCHED,
                   eta_min=alert["eta_min"] or 0, responder_id=0)
-        self.send_downlink(ack.encode(self.keys[alert["device_id"]]))
+        return ack.encode(self.keys[alert["device_id"]])
+
+    def _relay_confirmation(self, aid: int, path: str) -> dict:
+        """For copies that came over the ground (volunteer relay or LoRa gateway), hand the
+        carrier the station-signed confirmation. The carrier broadcasts it over LoRa, so the
+        car gets it even when its satellite path is blocked. The carrier cannot forge or alter
+        it: it is signed with the crashed box's own key."""
+        if not (path.startswith("relay") or path.startswith("gateway")):
+            return {}
+        alert = self.db.alert(aid)
+        carriers = {e["text"] for e in self.db.all("SELECT text FROM events WHERE alert_id=? AND kind='ack'", aid)}
+        note = (f"Confirmation handed to {path} to broadcast back to the vehicle over LoRa "
+                f"(\"received, ambulance dispatched, ETA {alert['eta_min']} min\")")
+        if note not in carriers:
+            self.db.event(aid, "ack", note)
+        return {"ack_hex": self._ack_bytes(alert).hex()}
+
+    def _confirm(self, alert: dict):
+        self.send_downlink(self._ack_bytes(alert))
         self.db.update_alert(alert["id"], acks_sent=(alert["acks_sent"] or 0) + 1)
         self.db.event(alert["id"], "ack", f"Confirmation sent to the vehicle over satellite "
                                           f"(\"received, ambulance dispatched, ETA {alert['eta_min']} min\")")

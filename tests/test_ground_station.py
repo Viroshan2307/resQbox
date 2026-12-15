@@ -139,3 +139,20 @@ def test_no_escalation_once_volunteer_accepted(gs):
 def test_snapshot_is_json_serialisable(gs):
     gs.ingest(alert(), "satellite")
     json.dumps(gs.snapshot())
+
+
+def test_relay_and_gateway_copies_get_a_confirmation_to_carry_back(gs):
+    r = gs.ingest(alert(), "relay:bus")
+    ack = decode(bytes.fromhex(r["ack_hex"]), KEY)          # signed with the BOX key
+    assert ack.status == AckStatus.DISPATCHED and ack.msg_id == 1 and ack.device_id == DEV
+    r2 = gs.ingest(alert(retry=1), "gateway")
+    assert "ack_hex" in r2
+    assert "ack_hex" not in gs.ingest(alert(retry=2), "satellite")   # satellite uses the downlink
+
+
+def test_carried_confirmation_cannot_be_forged_by_the_carrier(gs):
+    r = gs.ingest(alert(), "relay:bus")
+    bad = bytearray(bytes.fromhex(r["ack_hex"]))
+    bad[12] = 1     # carrier tries to change the ETA
+    with pytest.raises(Exception):
+        decode(bytes(bad), KEY)
