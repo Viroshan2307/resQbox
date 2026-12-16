@@ -280,7 +280,7 @@ static void draw(double t) {
             if (need_release) oled.printf("|a| %.2fg: set MPU\naccelX back to 0\n", last_g);
             else oled.printf("  |a| %.2fg\ntilt %3.0f deg\n", last_g, det.tilt_deg);
             oled.printf("%s\n", n_radios ? radios[0]->status() : "no radio");
-            oled.printf("Hold SOS 3s = alert");
+            oled.printf(RQ_SOS_HOLD_MS ? "Hold SOS 3s = alert" : "SOS click = alert");
             break;
         case COUNTDOWN: {
             flag_text(crash_flags, fl);
@@ -329,8 +329,12 @@ void setup() {
     pinMode(PIN_BTN_CANCEL, INPUT_PULLUP); pinMode(PIN_BTN_SOS, INPUT_PULLUP);
     pinMode(PIN_BUZZER, OUTPUT);
     make_demo_key(RQ_DEVICE_ID);
+    if (RQ_SEVERE_G > 0) det.cfg.severe_impact_g = RQ_SEVERE_G;
     Serial.printf("[box] device %08lX, %s profile, cancel window %.0f s, retry every %.0f s\n",
                   (unsigned long)RQ_DEVICE_ID, RQ_BENCH_PROFILE ? "bench" : "vehicle", RQ_CANCEL_WINDOW_S, RQ_RETRY_S);
+    Serial.printf("[box] CRASH = |a| >= %.1f g (one hard hit), or %.1f g + sudden stop / rollover. "
+                  "SOS: %s. At rest the MPU reads 1.00 g (accel X 0, Y 0, Z 1)\n",
+                  det.cfg.severe_impact_g, det.cfg.impact_g, RQ_SOS_HOLD_MS ? "hold 3 s" : "one click");
 
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     Wire.setClock(400000);
@@ -401,9 +405,9 @@ void loop() {
     } else if (state == COUNTDOWN && s == 1) {
         Serial.println("[box] SEND NOW pressed");
         start_sending();
-    } else if (state == ARMED && s == 2) {
+    } else if (state == ARMED && (s == 2 || (RQ_SOS_HOLD_MS == 0 && s == 1))) {
         evt = RqCrashEvent{t, false, 0, RQ_F_MANUAL_SOS, last_g, det.tilt_deg, speed_kmh, speed_kmh};
-        Serial.println("[box] SOS held 3 s: manual alert");
+        Serial.println("[box] SOS pressed: manual alert (CANCEL in the next 15 s stops it)");
         on_crash(RQ_F_MANUAL_SOS);
     } else if ((state == CONFIRMED || state == BEACON) && c == 1) {
         Serial.println("[box] reset by CANCEL: armed again");
