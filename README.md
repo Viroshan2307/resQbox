@@ -358,7 +358,7 @@ The ground station checks every packet from the box exactly as on the other path
 6. Make a crash: click the **MPU6050** and set **accelX to −2 g**. A real crash stops the car, so your car stops on the map where it is, the box sees its speed drop to 0, and two checks agree: **CRASH**.
 7. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait. Set accelX back to 0.
 8. The alert goes out from that spot by the normal paths: mobile network if the car has signal, otherwise **satellite + LoRa relay** through nearby vehicles (Block sky and LoRa off work too). When the confirmation gets back, the box turns **green: "HELP IS COMING, ETA x min"**.
-9. Press **CANCEL** on the box to re-arm it. Your car is back on the road; press **Drive** to go on.
+9. Press **CANCEL** on the box to re-arm it and set **accelX back to 0** (the MPU reads 1.00 g at rest; until then the OLED reminds you and detection waits). Your car is back on the road; press **Drive**, and you can crash again as often as you like.
 
 Other things to try: **hold SOS for 3 s** (manual alert); tilt for a **rollover** (accelZ 0, accelY 1 for 2 s) together with an impact; a knock while your car is on **Hold** (parked, no speed drop) is not a crash. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
 

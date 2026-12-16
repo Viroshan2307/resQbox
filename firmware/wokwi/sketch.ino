@@ -120,7 +120,8 @@ static bool volunteer_coming = false;
 static double lat = 0, lon = 0, speed_kmh = 0;
 static bool have_fix = false;
 static double last_fix_at = -1e9;
-static double map_fix_at = -1e9;     // last GPS fix taken from your car on the live map (simulator)
+static double map_fix_at = -1e9;
+static bool need_release = false;    // re-armed while the MPU still reads a hit: wait until it is back to normal     // last GPS fix taken from your car on the live map (simulator)
 static float last_g = 1.0f;
 
 static double now_s() { return millis() / 1000.0; }
@@ -276,7 +277,8 @@ static void draw(double t) {
             if (have_fix && t - last_fix_at < 5)
                 oled.printf("%s %.4f,%.4f\n%3.0f km/h", t - map_fix_at < 3 ? "MAP" : "GPS", lat, lon, speed_kmh);
             else oled.printf("GPS: no fix\n");
-            oled.printf("  |a| %.2fg\ntilt %3.0f deg\n", last_g, det.tilt_deg);
+            if (need_release) oled.printf("|a| %.2fg: set MPU\naccelX back to 0\n", last_g);
+            else oled.printf("  |a| %.2fg\ntilt %3.0f deg\n", last_g, det.tilt_deg);
             oled.printf("%s\n", n_radios ? radios[0]->status() : "no radio");
             oled.printf("Hold SOS 3s = alert");
             break;
@@ -305,14 +307,14 @@ static void draw(double t) {
             oled.setTextSize(2);
             if (left > 0) oled.printf("ETA %.0fmin\n", ceil(left)); else oled.printf("ARRIVING\n");
             oled.setTextSize(1);
-            oled.printf("Ambulance dispatched\nStay in the vehicle");
+            oled.printf("Ambulance dispatched\nCANCEL = re-arm");
             break;
         }
         case CANCELLED:
             oled.printf("Cancelled by driver.\nLogged on the box,\nnothing was sent.");
             break;
         case BEACON:
-            oled.printf("Retries stopped\n(battery floor).\nBeacon only.");
+            oled.printf("Retries stopped\n(battery floor).\nBeacon only.\nCANCEL = re-arm");
             break;
     }
     oled.display();
@@ -382,7 +384,12 @@ void loop() {
         float ax, ay, az;
         if (mpu_read(ax, ay, az)) {
             last_g = sqrtf(ax * ax + ay * ay + az * az);
-            if (det.update(t, ax, ay, az, &evt) && state == ARMED) on_crash(evt.flags);
+            // Wokwi keeps the MPU slider where you left it: after a re-arm, an old -2 g is not a new crash
+            if (need_release && last_g < det.cfg.impact_g) {
+                need_release = false;
+                Serial.println("[box] sensor back to normal: crash detection on");
+            }
+            if (!need_release && det.update(t, ax, ay, az, &evt) && state == ARMED) on_crash(evt.flags);
         }
     }
 
@@ -430,8 +437,13 @@ void loop() {
         hit_told = t;
         for (int i = 0; i < n_radios; i++) radios[i]->note("hit");
     }
-    if (state == ARMED && told_state != ARMED)
+    if (state == ARMED && told_state != ARMED) {
         for (int i = 0; i < n_radios; i++) radios[i]->note("armed");
+        if (last_g >= det.cfg.impact_g) {
+            need_release = true;
+            Serial.printf("[box] armed, but the MPU still reads %.2f g: set accelX back to 0 (normal is 1.00 g)\n", last_g);
+        }
+    }
     told_state = state;
 
     leds_and_buzzer(t);
