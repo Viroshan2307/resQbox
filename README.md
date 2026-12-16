@@ -6,16 +6,18 @@
 
 **If a crash happens where no network exists, and nobody can make a call,<br>resQbox makes the call for the victim: automatically, over radio and satellite,<br>and keeps trying until help confirms.**
 
-[![Live demo](https://img.shields.io/badge/▶%20Live%20demo-resqbox--yt5s.onrender.com-e5484d?style=for-the-badge)](https://resqbox-yt5s.onrender.com)
+[![Live demo](https://img.shields.io/badge/▶%20Live%20demo-resqbox--yt5s.onrender.com-e5484d?style=for-the-badge)](https://resqbox-yt5s.onrender.com/?room=wokwi)
+[![Wokwi black box](https://img.shields.io/badge/ESP32%20black%20box-Wokwi%20simulator-2f9e44?style=for-the-badge)](https://wokwi.com/projects/483570152733972481)
 
 ![Theme](https://img.shields.io/badge/IIT%20Madras%20Road%20Safety%20Hackathon%202027-Theme%203%3A%20Emergency%20Care-1f6feb?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![LoRa](https://img.shields.io/badge/LoRa-865--867%20MHz-6e40c9?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-129%20passing-2ea043?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-135%20passing-2ea043?style=flat-square)
 ![Status](https://img.shields.io/badge/stage-software%20prototype-orange?style=flat-square)
 
-[Live demo](https://resqbox-yt5s.onrender.com) ·
+[Live demo](https://resqbox-yt5s.onrender.com/?room=wokwi) ·
+[Black box in Wokwi](https://wokwi.com/projects/483570152733972481) ·
 [The problem](#-the-problem) ·
 [How it works](#-how-resqbox-works) ·
 [Architecture](#-architecture) ·
@@ -196,7 +198,7 @@ resQbox/
 
 ## 🗺️ The interactive simulation
 
-**Try it now: [resqbox-yt5s.onrender.com](https://resqbox-yt5s.onrender.com)** (free hosting: the first visit after a quiet period can take about a minute to wake up).
+**Try it now: [resqbox-yt5s.onrender.com/?room=wokwi](https://resqbox-yt5s.onrender.com/?room=wokwi)**, together with the [black box in Wokwi](https://wokwi.com/projects/483570152733972481) (free hosting: the first visit after a quiet period can take about a minute to wake up).
 
 The simulation puts the whole system on a live map of the **Kolli Hills ghat road**, with real road shapes from OpenStreetMap.
 
@@ -352,7 +354,7 @@ The ground station checks every packet from the box exactly as on the other path
 
 1. Open the live map in its own room: **[resqbox-yt5s.onrender.com/?room=wokwi](https://resqbox-yt5s.onrender.com/?room=wokwi)** (this also wakes the free server).
 2. Download this repository (**Code → Download ZIP**) and unzip it.
-3. Open **[wokwi.com/projects/new/esp32](https://wokwi.com/projects/new/esp32)**. In the file tabs menu (the ▾ next to the tabs) choose **Upload file(s)…** and select **all 12 files** in `firmware/wokwi/`. Replace `sketch.ino` and `diagram.json` when asked.
+3. Quickest: open **[our Wokwi project](https://wokwi.com/projects/483570152733972481)** and skip to step 4. Or build it yourself: open **[wokwi.com/projects/new/esp32](https://wokwi.com/projects/new/esp32)**. In the file tabs menu (the ▾ next to the tabs) choose **Upload file(s)…** and select **all 12 files** in `firmware/wokwi/`. Replace `sketch.ino` and `diagram.json` when asked.
 4. Press the green ▶ button. The Serial Monitor shows `[mqtt] ground station reachable` (up to a minute if the free server was asleep), then `[gps] using your car's position on the live map`. The OLED shows **MAP** and your car's position and speed.
 5. On the map, place your car (★) where you want it, e.g. inside a red **no-network** zone (drag it, or **Move on map**), then press **Drive**. The map decides where the car is; the box just goes along.
 6. Make a crash: click the **MPU6050** and drag **accelX to −2 g** (or +2 g, or Y to 2 g: any hard hit of 2 g or more). One hard hit is a crash in the Wokwi build, whether your car is driving or on Hold. Your car stops on the map where it is. Or just **click SOS** for a manual alert.
@@ -517,6 +519,6 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 
 **resQbox: because in a dead zone, the 10-minute clock never starts.**
 
-[▶ Open the live simulation](https://resqbox-yt5s.onrender.com)
+[▶ Open the live simulation](https://resqbox-yt5s.onrender.com/?room=wokwi) · [▶ Run the black box in Wokwi](https://wokwi.com/projects/483570152733972481)
 
 </div>
