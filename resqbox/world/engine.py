@@ -180,6 +180,7 @@ class World:
         self.lora_loss = 0.02
         self.sat = SatChannel(loss=0.1, delay_min=3.0, delay_max=8.0, rng=random.Random(seed))
         self.sat_stats = {"up_sent": 0, "up_lost": 0, "down_sent": 0, "down_lost": 0, "waited_for_pass": 0}
+        self.hw_push = None           # callable(raw ack): delivers a confirmation to a real firmware box
         self.road_source = "approximate (offline)"
         pts = routes
         if pts is None and use_cache and ROADS_CACHE.exists():
@@ -716,8 +717,8 @@ class World:
     def _downlink(self, raw: bytes):
         _, dev, msg, _ = peek_header(raw)
         s = self._session_by(dev, msg)
-        if s is None or s.hardware:
-            return      # a firmware box gets the confirmation in the reply to its Wi-Fi upload
+        if s is None:
+            return
         if s.in_network:
             self._at(CELL_LATENCY_S, "box_rx", sid=s.id, raw=raw, via="mobile network")
             return
@@ -740,7 +741,9 @@ class World:
             return
         s.state, s.t_confirmed, s.eta_min = "confirmed", self.t, ack.eta_min
         s.ack_raw = raw
-        s.confirmed_via = via if via.startswith("Wi-Fi") else "satellite" if via == "satellite" else (
+        if s.hardware and self.hw_push:
+            self.hw_push(raw)       # tell the real ESP32 (MQTT): green LED, ETA
+        s.confirmed_via = "satellite" if via == "satellite" else (
             "mobile network" if via == "mobile network" else (
                 f"LoRa relay (uploaded by {s.uploaded_by})" if s.uploaded_by else "LoRa relay"))
         self._blog(s, f"GREEN LED + tone: station confirmed via {s.confirmed_via}. "
@@ -750,13 +753,16 @@ class World:
 
     # ------------------------------------------------------------ real firmware (Wokwi / ESP32)
     def hardware_uplink(self, raw: bytes, via: str = "HTTPS") -> dict:
-        """A packet from a black box running the real firmware, posted over Wi-Fi.
+        """A packet from a black box running the real firmware (Wokwi / ESP32).
 
-        The ground station checks it exactly like any other copy (HMAC tag with the box's
-        key, timestamp window, de-duplication). Only a packet that passes is put on the map:
-        the box's car appears at the GPS position in the alert, its bytes are broadcast on
-        the simulated LoRa channel (the Wokwi board has no radio; a real box would transmit
-        them itself), and the station's signed confirmation goes back in the HTTP reply."""
+        The box sits in YOUR car (★). Its exact signed bytes are put on the simulated air at
+        the car's position and travel like any other box's: over the mobile network if the
+        car has signal, otherwise over the simulated satellite (delay, loss, blocking) and
+        LoRa to nearby vehicles (relay, carry, upload). The ground station verifies them on
+        arrival. The real box learns it is confirmed only when the simulated confirmation
+        reaches the car (satellite downlink or a LoRa relay): pushed at once over MQTT
+        (hw_push), or in the reply to its next resend.
+        `via` is how the bytes reached this server (MQTT / HTTPS), not a radio path."""
         path = f"wifi:Wokwi box ({via})"
         try:
             ptype, dev, msg, _ = peek_header(raw)
@@ -769,35 +775,73 @@ class World:
             pkt = decode(raw, key)
         except (IntegrityError, ValueError):
             return self.gs.ingest(raw, path)            # logs "bad integrity tag" / malformed
+        if ptype is PacketType.ACK:
+            return self.gs.reject(raw, path, "a black box does not send confirmations")
         s = next((x for x in self.sessions.values() if x.hardware and x.device == dev and x.msg_id == msg), None)
-        if s is None and ptype is PacketType.ALERT:
+        if s is None:
+            if ptype is not PacketType.ALERT:
+                return {"ok": True, "note": "report before its alert: waiting for the alert"}
             s = self._hardware_session(pkt)
-        res = self.gs.ingest(raw, path)
-        if not res.get("ok"):
-            if s is not None and s.t_station is None:
-                s.state = "gave_up"
-                self._blog(s, f"Ground station rejected the alert: {res.get('reason')}")
-            return res
-        if s is not None:
-            if ptype is PacketType.ALERT:
-                s.last_alert, s.retries = raw, pkt.retry
-                s.tx_log.append((self.t, pkt.retry, via, "received by the station"))
-                del s.tx_log[:-12]
-                if s.t_station is None:
-                    s.t_station, s.alert_id = self.t, res.get("alert_id")
-                    name = self.vehicles[s.vehicle_id].name if s.vehicle_id in self.vehicles else HW_DEVICES[dev]
-                    self._feed("station", f"Ground station received the alert from {name}'s black box over {via}")
-                self._blog(s, ("Alert received" if pkt.retry == 0 else f"Resend #{pkt.retry} received")
-                           + f" over {via}; bytes re-broadcast on simulated LoRa")
-            elif ptype is PacketType.REPORT:
-                s.last_report = raw
-                s.peak_g, s.tilt, s.detect_ms = pkt.peak_g, pkt.tilt_deg, pkt.detect_ms
-                s.speed_before = pkt.speed_before_kmh
-            if not s.lora_off and ptype in (PacketType.ALERT, PacketType.REPORT):
-                self._lora_broadcast(s.lat, s.lon, [raw], exclude=s.vehicle_id)
-            if res.get("ack_hex") and s.state == "sending":
-                self._box_ack(s, bytes.fromhex(res["ack_hex"]), via=f"Wi-Fi ({via} reply)")
+        if ptype is PacketType.ALERT:
+            s.last_alert, s.retries = raw, pkt.retry
+        else:
+            s.last_report = raw
+            s.peak_g, s.tilt, s.detect_ms = pkt.peak_g, pkt.tilt_deg, pkt.detect_ms
+            s.speed_before = pkt.speed_before_kmh
+        if s.state == "sending":
+            self._hw_transmit(s, raw, ptype)
+        res = {"ok": True, "session_id": s.id, "state": s.state,
+               "path": "mobile network" if s.in_network else "satellite + LoRa"}
+        if s.state == "confirmed" and s.ack_raw:
+            res["ack_hex"] = s.ack_raw.hex()
         return res
+
+    def _hw_transmit(self, s: Session, raw: bytes, ptype: PacketType):
+        """Same radio paths as _transmit(), for one packet the real box sent."""
+        heard = 0 if s.lora_off else self._lora_broadcast(s.lat, s.lon, [raw], exclude=s.vehicle_id)
+        if s.in_network:
+            self._at(CELL_LATENCY_S, "station_rx", raw=raw, path="mobile network")
+            fate, via = "sent over mobile network", "mobile network"
+        else:
+            self.sat_stats["up_sent"] += 1
+            wait = self.sat.wait_for_pass(self.t)
+            d = self.sat.transmit(len(raw), self.t)
+            if d is None:
+                self.sat_stats["up_lost"] += 1
+                fate = "blocked" if self.sat.blocked else "lost"
+            else:
+                if wait > 0:
+                    self.sat_stats["waited_for_pass"] += 1
+                self._at(d, "station_rx", raw=raw, path="satellite")
+                fate = f"arrives in {d:.0f} s"
+            via = "satellite (BLOCKED)" if self.sat.blocked else "satellite"
+        if ptype is PacketType.ALERT:
+            s.tx_log.append((self.t, s.retries, "mobile network" if s.in_network else "satellite", fate))
+            del s.tx_log[:-12]
+            tag = "Alert sent" if s.retries == 0 else f"Resend #{s.retries}"
+            lora = "LoRa OFF" if s.lora_off else f"LoRa heard directly by {heard} vehicle(s)"
+            self._blog(s, f"{tag} by the ESP32: {lora}; {via} ({fate})")
+
+    def hardware_position(self, lat: float, lon: float, speed_kmh: float) -> bool:
+        """GPS from the real box (MQTT telemetry, display only): your ★ car follows it on the map.
+        A car that crashed through the box drives again once that crash is over."""
+        v = next((x for x in self.vehicles.values() if x.is_user), None)
+        if v is None:
+            return False
+        if v.state == "crashed":
+            active = [x for x in self.sessions.values() if x.vehicle_id == v.id and x.state in ("countdown", "sending")]
+            if active or not any(x.vehicle_id == v.id and x.hardware for x in self.sessions.values()):
+                return False
+            v.state = "driving"
+        if v.state != "driving":
+            return False
+        if not getattr(v, "_hw_linked", False):
+            v._hw_linked = True
+            self._feed("info", f"{v.name} now follows the GPS of the real ESP32 black box (Wokwi)")
+        v.pos, v.held, v.path = self.net.locate(lat, lon), True, []
+        v.speed_kmh = max(0.0, min(speed_kmh, 200.0))
+        self._update_vehicle_geo()
+        return True
 
     def _hardware_session(self, a: FlashAlert) -> Session:
         """The firmware box is fitted in YOUR car (the ★ vehicle): the crash happens to that car,
@@ -819,7 +863,7 @@ class World:
         self._update_vehicle_geo()
         sid = next(self._sid)
         s = Session(sid, v.id, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(pos.route, pos.s),
-                    in_network=self.in_network(a.lat, a.lon), flags=int(a.flags), msg_id=a.msg_id,
+                    in_network=v.in_network, flags=int(a.flags), msg_id=a.msg_id,
                     state="sending", t_sent=self.t, hardware=True, speed_before=0.0)
         s.baseline = self._baseline(s)
         self.sessions[sid] = s

@@ -3,7 +3,8 @@
  * (In the Wokwi simulator the hosting edge refused the TLS handshake from Wokwi's
  * shared internet gateway.) Plain MQTT to a public broker, port 1883:
  *
- *   publish   resqbox/v1/{RQ_ROOM}/up     "<packet hex>"   (and "hello" to ask the time)
+ *   publish   resqbox/v1/{RQ_ROOM}/up     "<packet hex>"   (and "hello" to ask the time,
+ *                                         "pos <lat> <lon> <km/h>" so your car follows the box on the map)
  *   subscribe resqbox/v1/{RQ_ROOM}/down   "ack <hex>"  "time <unix>"  "rej <reason>"
  *
  * The ground station subscribes to the same broker (resqbox/world/mqtt_bridge.py).
@@ -52,6 +53,10 @@ public:
 
     const char *status() const override { return stat; }
 
+    void telemetry(double lat, double lon, double kmh) override {
+        pos_lat = lat; pos_lon = lon; pos_kmh = kmh; pos_fresh = true;
+    }
+
     uint32_t network_time() const override {
         time_t now = time(nullptr);
         if (now > 1700000000) return (uint32_t)now;
@@ -66,6 +71,8 @@ private:
     char stat[24];
     char up[48], down[48];
     volatile uint32_t srv_time = 0, srv_time_ms = 0;
+    volatile double pos_lat = 0, pos_lon = 0, pos_kmh = 0;
+    volatile bool pos_fresh = false;
     static RqMqttUplink *self_;
 
     static void task_entry(void *self) { static_cast<RqMqttUplink *>(self)->run(); }
@@ -137,13 +144,20 @@ private:
     void run() {
         connect_wifi();
         connect_mqtt();
-        uint32_t next_hello = millis() + 15000;
+        uint32_t next_hello = millis() + 15000, next_pos = 0;
         for (;;) {
             if (!mqtt.connected()) connect_mqtt();
             mqtt.loop();
             if (!srv_time && (int32_t)(millis() - next_hello) >= 0) {   // server asleep? ask again
                 mqtt.publish(up, "hello");
                 next_hello = millis() + 15000;
+            }
+            if (pos_fresh && (int32_t)(millis() - next_pos) >= 0) {        // GPS for the map, every 2 s
+                char p[64];
+                snprintf(p, sizeof p, "pos %.6f %.6f %.1f", (double)pos_lat, (double)pos_lon, (double)pos_kmh);
+                mqtt.publish(up, p);
+                pos_fresh = false;
+                next_pos = millis() + 2000;
             }
             RqFrame f;
             if (xQueueReceive(txq, &f, pdMS_TO_TICKS(50)) == pdTRUE) upload(f);

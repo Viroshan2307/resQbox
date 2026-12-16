@@ -76,46 +76,102 @@ def test_move_hold_and_packet_viewer():
 
 
 def test_firmware_box_uplink_over_wifi():
-    """A box running the real firmware (Wokwi) posts its signed packets; the crash shows on the
-    map, nearby simulated vehicles hear it on LoRa, and the reply carries the signed confirmation."""
+    """A box running the real firmware (Wokwi) posts its signed packets: the crash happens to
+    YOUR car, at the box's position, and its bytes go out over the simulated radios."""
     import time
-    from resqbox.protocol import (Ack, AckStatus, CrashFlags, FlashAlert, FullReport, VehicleType,
-                                  decode, demo_key)
+    from resqbox.protocol import CrashFlags, FlashAlert, FullReport, VehicleType, demo_key
     from resqbox.world.engine import HW_DEVICES
     dev = next(iter(HW_DEVICES))
     key = demo_key(dev)
     now = int(time.time())
-    lat, lon = 11.2700, 78.2900       # on the ghat road, inside the no-network zone
-    alert = FlashAlert(dev, 0x4242, now, lat, lon, CrashFlags.IMPACT | CrashFlags.ROLLOVER).encode(key)
-    report = FullReport(dev, 0x4242, now + 1, 3.2, 41.0, 88, VehicleType.CAR, 2, False, 99, 0, 120).encode(key)
     with TestClient(create_world_app(seed=1)) as c:
+        car = next(v for v in c.get("/api/world?room=wokwi").json()["world"]["vehicles"] if v["is_user"])
+        alert = FlashAlert(dev, 0x4242, now, car["lat"], car["lon"], CrashFlags.IMPACT | CrashFlags.ROLLOVER).encode(key)
+        report = FullReport(dev, 0x4242, now + 1, 3.2, 41.0, 88, VehicleType.CAR, 2, False, 99, 0, 120).encode(key)
         r = c.post("/api/device/uplink?room=wokwi", json={"hex": alert.hex()}).json()
-        assert r["ok"] and not r["duplicate"]
-        ack = decode(bytes.fromhex(r["ack_hex"]), key)          # signed with the box's own key
-        assert isinstance(ack, Ack) and ack.status == AckStatus.DISPATCHED and ack.msg_id == 0x4242
+        assert r["ok"] and r["state"] == "sending" and "ack_hex" not in r      # not confirmed yet
         assert c.post("/api/device/uplink?room=wokwi", json={"hex": report.hex()}).json()["ok"]
         w = c.get("/api/world?room=wokwi").json()["world"]
         s = next(x for x in w["sessions"] if x["hardware"])
-        assert s["state"] == "confirmed" and s["confirmed_via"].startswith("Wi-Fi")
-        assert s["peak_g"] == 3.2 and set(s["flags"]) >= {"impact", "rollover"}
         assert s["vehicle_id"] == USER and s["vehicle"].startswith("Your car")   # the box is in YOUR car
+        assert s["peak_g"] == 3.2 and set(s["flags"]) >= {"impact", "rollover"}
         assert any(v["id"] == USER and v["state"] == "crashed" for v in w["vehicles"])
         assert not any(v["id"] == dev for v in w["vehicles"])
-        st = c.get("/api/state?room=wokwi").json()
-        assert "Your car" in str(st)
-        assert w["ambulances"], "an ambulance should be dispatched"
-        # a resend (same message id) is merged, still answered with the confirmation
-        again = FlashAlert(dev, 0x4242, now, lat, lon, CrashFlags.IMPACT | CrashFlags.ROLLOVER, 1, 1).encode(key)
-        r2 = c.post("/api/device/uplink?room=wokwi", json={"hex": again.hex()}).json()
-        assert r2["duplicate"] and r2["ack_hex"]
-        assert len(c.get("/api/state?room=wokwi").json()["alerts"]) == 1
-        # the box is re-armed and crashes again: still your car, a second session
-        second = FlashAlert(dev, 0x4243, now + 60, lat + 0.01, lon, CrashFlags.MANUAL_SOS).encode(key)
-        assert c.post("/api/device/uplink?room=wokwi", json={"hex": second.hex()}).json()["ok"]
-        hw = [x for x in c.get("/api/world?room=wokwi").json()["world"]["sessions"] if x["hardware"]]
-        assert len(hw) == 2 and {x["vehicle_id"] for x in hw} == {USER}
-        # the other rooms never see it
-        assert not c.get("/api/world").json()["world"]["sessions"]
+        assert not c.get("/api/world").json()["world"]["sessions"]           # other rooms never see it
+
+
+def _hw_world(sat_loss=0.0):
+    from resqbox.world.engine import World
+    T = [1_800_000_000.0]
+    w = World(seed=3, clock=lambda: T[0], use_cache=False)
+    w.sat.loss = sat_loss
+    pushed = []
+    w.hw_push = pushed.append
+    return w, T, pushed
+
+
+def _run(w, T, seconds, dt=0.5):
+    for _ in range(int(seconds / dt)):
+        T[0] += dt
+        w.step()
+
+
+def _box_alert(w, T, lat, lon, msg=7):
+    from resqbox.protocol import CrashFlags, FlashAlert, demo_key
+    from resqbox.world.engine import HW_DEVICES
+    dev = next(iter(HW_DEVICES))
+    return FlashAlert(dev, msg, int(T[0]), lat, lon, CrashFlags.IMPACT | CrashFlags.SUDDEN_STOP).encode(demo_key(dev))
+
+
+def test_firmware_box_with_signal_goes_over_mobile_network():
+    from resqbox.protocol import Ack, decode, demo_key
+    from resqbox.world.engine import HW_DEVICES
+    w, T, pushed = _hw_world()
+    car = w.vehicles[USER]
+    assert car.in_network
+    r = w.hardware_uplink(_box_alert(w, T, car.lat, car.lon))
+    assert r["path"] == "mobile network"
+    _run(w, T, 5)
+    s = next(x for x in w.sessions.values() if x.hardware)
+    assert s.state == "confirmed" and s.confirmed_via == "mobile network"
+    ack = decode(pushed[-1], demo_key(next(iter(HW_DEVICES))))       # pushed to the real box
+    assert isinstance(ack, Ack) and ack.msg_id == 7
+    again = w.hardware_uplink(_box_alert(w, T, car.lat, car.lon))    # a resend gets it in the reply
+    assert again["ack_hex"] == pushed[-1].hex()
+
+
+def test_firmware_box_in_dead_zone_uses_satellite_and_lora():
+    w, T, pushed = _hw_world()
+    r1 = w.net.routes["R1"]
+    lat, lon = r1.point_at(r1.length * 0.72)                          # ghat section: no signal
+    assert w.hardware_position(lat, lon, 40.0)                       # your car follows the box GPS
+    assert not w.vehicles[USER].in_network
+    r = w.hardware_uplink(_box_alert(w, T, lat, lon))
+    assert r["path"] == "satellite + LoRa" and not pushed
+    _run(w, T, 1)
+    s = next(x for x in w.sessions.values() if x.hardware)
+    assert s.state == "sending" and s.t_station is None               # nothing direct to the station
+    _run(w, T, 30)
+    assert s.state == "confirmed"
+    assert s.confirmed_via == "satellite" or s.confirmed_via.startswith("LoRa relay")
+    assert pushed and s.tx_log[0][2] == "satellite"
+
+
+def test_firmware_box_in_dead_zone_with_sky_blocked_and_no_lora_never_gets_out():
+    w, T, pushed = _hw_world()
+    w.sat.blocked = True
+    for vid in [v for v in w.vehicles if v != USER]:                 # nobody around to hear LoRa
+        del w.vehicles[vid]
+    r1 = w.net.routes["R1"]
+    lat, lon = r1.point_at(r1.length * 0.72)
+    w.hardware_position(lat, lon, 40.0)
+    w.hardware_uplink(_box_alert(w, T, lat, lon))
+    s = next(x for x in w.sessions.values() if x.hardware)
+    s.lora_off = True
+    for _ in range(4):                                               # the ESP32 keeps resending
+        _run(w, T, 10)
+        w.hardware_uplink(_box_alert(w, T, lat, lon))
+    assert s.state == "sending" and not pushed and s.t_station is None
 
 
 def test_firmware_uplink_rejects_forgeries():
@@ -143,7 +199,7 @@ def test_mqtt_bridge_handles_box_packets():
     and ignores junk or forged packets without creating rooms."""
     import asyncio
     import time
-    from resqbox.protocol import Ack, CrashFlags, FlashAlert, decode, demo_key
+    from resqbox.protocol import CrashFlags, FlashAlert, demo_key
     from resqbox.world.engine import HW_DEVICES, World
     from resqbox.world.mqtt_bridge import MqttBridge
 
@@ -152,15 +208,19 @@ def test_mqtt_bridge_handles_box_packets():
         return rooms.setdefault(room, World(seed=1))
     sent = []
     loop = asyncio.new_event_loop()
-    b = MqttBridge(get_world, loop, host="127.0.0.1", port=1)
+    b = MqttBridge(get_world, loop, host="127.0.0.1", port=1, rooms=rooms)
     b.client.publish = lambda topic, payload: sent.append((topic, payload))
     dev = next(iter(HW_DEVICES))
     b._handle("wokwi", "hello")
     assert sent[-1][0] == "resqbox/v1/wokwi/down" and sent[-1][1].startswith("time ")
     alert = FlashAlert(dev, 5, int(time.time()), 11.27, 78.29, CrashFlags.IMPACT | CrashFlags.SUDDEN_STOP)
     b._handle("wokwi", alert.encode(demo_key(dev)).hex())
-    kind, hx = sent[-1][1].split(" ")
-    assert kind == "ack" and isinstance(decode(bytes.fromhex(hx), demo_key(dev)), Ack)
+    w = rooms["wokwi"]
+    assert any(x.hardware for x in w.sessions.values())
+    w.hw_push(b"\x03\x01")                    # a confirmation the sim delivers later goes to the box
+    assert sent[-1] == ("resqbox/v1/wokwi/down", "ack 0301")
+    b._handle("wokwi", "pos 11.2500 78.2610 37.5")   # GPS moves your car
+    assert w.vehicles[USER].speed_kmh == 37.5 or w.vehicles[USER].state == "crashed"
     n = len(sent)
     b._handle("junk1", "zz-not-hex")
     b._handle("junk2", alert.encode(b"k" * 32).hex())
