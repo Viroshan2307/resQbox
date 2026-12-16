@@ -343,7 +343,7 @@ Before the boards arrive, the **real black box firmware** runs in [Wokwi](https:
 |---|---|---|
 | ESP32 DevKit | ESP32 LoRa 868 MHz board | Same firmware; pins in `config.h` |
 | MPU6050, OLED, buzzer, LEDs, CANCEL / SOS buttons | The same parts | Wokwi has all of them |
-| **GPS sim** custom chip (`gps-sim.chip.c`) | NEO-6M | Wokwi has no GPS part. The chip sends real NMEA at 9600 baud while driving the Kolli Hills ghat road into the no-network section; a slider sets the speed, another drops the fix |
+| **GPS sim** custom chip (`gps-sim.chip.c`) | NEO-6M | Wokwi has no GPS part. **With the live map open, the box takes its GPS from your car (★) on the map**, so it is wherever you place and drive that car. Without the map, this chip sends real NMEA at 9600 baud along the Kolli Hills ghat road; a slider sets the speed, another drops the fix |
 | **Wi-Fi uplink** to the ground station, over MQTT (public broker) | LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa. The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the board. MQTT is used because the hosting edge refuses HTTPS from Wokwi's shared gateway (`RQ_WIFI_VIA_MQTT 0` = HTTPS instead). The server re-broadcasts the box's exact bytes on the simulated LoRa channel, so nearby vehicles on the map still get the alert |
 
 The ground station checks every packet from the box exactly as on the other paths: HMAC tag with the box's key, timestamp window, duplicates merged. A forged or altered packet is rejected. The C++ crash detector (`firmware/wokwi/detector.h`) is a line-by-line port of `resqbox/detection.py`, and a test runs all recorded traces through both and checks they agree.
@@ -353,12 +353,14 @@ The ground station checks every packet from the box exactly as on the other path
 1. Open the live map in its own room: **[resqbox-yt5s.onrender.com/?room=wokwi](https://resqbox-yt5s.onrender.com/?room=wokwi)** (this also wakes the free server).
 2. Download this repository (**Code → Download ZIP**) and unzip it.
 3. Open **[wokwi.com/projects/new/esp32](https://wokwi.com/projects/new/esp32)**. In the file tabs menu (the ▾ next to the tabs) choose **Upload file(s)…** and select **all 12 files** in `firmware/wokwi/`. Replace `sketch.ino` and `diagram.json` when asked.
-4. Press the green ▶ button. The Serial Monitor shows `[mqtt] ground station reachable` (up to a minute if the free server was asleep), and the OLED shows the GPS position and speed.
-5. Make a crash (bench thresholds, so the sliders are enough). Click the **MPU6050** and set **accelX to −2 g** (impact). Within 5 seconds click the **GPS sim** chip and drag **speed to 0** (sudden stop). Two checks agree: **CRASH**.
-6. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait.
-7. The alert goes out. Within a few seconds **your car (★) crashes on the map** at the box's GPS position, with an ambulance on its way, and the box turns **green: "HELP IS COMING, ETA x min"**. Press **CANCEL** to re-arm it.
+4. Press the green ▶ button. The Serial Monitor shows `[mqtt] ground station reachable` (up to a minute if the free server was asleep), then `[gps] using your car's position on the live map`. The OLED shows **MAP** and your car's position and speed.
+5. On the map, place your car (★) where you want it, e.g. inside a red **no-network** zone (drag it, or **Move on map**), then press **Drive**. The map decides where the car is; the box just goes along.
+6. Make a crash: click the **MPU6050** and set **accelX to −2 g**. A real crash stops the car, so your car stops on the map where it is, the box sees its speed drop to 0, and two checks agree: **CRASH**.
+7. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait. Set accelX back to 0.
+8. The alert goes out from that spot by the normal paths: mobile network if the car has signal, otherwise **satellite + LoRa relay** through nearby vehicles (Block sky and LoRa off work too). When the confirmation gets back, the box turns **green: "HELP IS COMING, ETA x min"**.
+9. Press **CANCEL** on the box to re-arm it. Your car is back on the road; press **Drive** to go on.
 
-Other things to try: **hold SOS for 3 s** (manual alert); tilt for a **rollover** (accelZ 0, accelY 1 for 2 s) together with an impact; a **pothole** (accelX −2 g for a moment, no speed drop) is not a crash. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
+Other things to try: **hold SOS for 3 s** (manual alert); tilt for a **rollover** (accelZ 0, accelY 1 for 2 s) together with an impact; a knock while your car is on **Hold** (parked, no speed drop) is not a crash. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
 
 > Wokwi in the browser can only reach public websites, so it uses the live site. A real board on the same Wi-Fi as your PC can use your own ground station: set `RQ_SERVER` in `config.h` to `"http://<your PC's IP>:8000"` and start the simulation with `python -m resqbox.sim --host 0.0.0.0`.
 

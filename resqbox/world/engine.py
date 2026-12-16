@@ -69,6 +69,7 @@ ROADS_CACHE = Path(__file__).parent / "roads_cache.json"
 # map. Demo keys (protocol.demo_key), same as every other prototype device.
 HW_DEVICES = {0xB0C5F001: "Wokwi black box (ESP32 firmware)"}
 HW_CRASH_TYPE = "hardware"
+HW_LINK_S = 10.0          # the box counts as fitted in your car while it read the map GPS this recently
 
 
 @dataclass
@@ -181,6 +182,7 @@ class World:
         self.sat = SatChannel(loss=0.1, delay_min=3.0, delay_max=8.0, rng=random.Random(seed))
         self.sat_stats = {"up_sent": 0, "up_lost": 0, "down_sent": 0, "down_lost": 0, "waited_for_pass": 0}
         self.hw_push = None           # callable(raw ack): delivers a confirmation to a real firmware box
+        self.hw_gps_t = None          # when the box last read its GPS from your car (None = never)
         self.road_source = "approximate (offline)"
         pts = routes
         if pts is None and use_cache and ROADS_CACHE.exists():
@@ -822,30 +824,56 @@ class World:
             lora = "LoRa OFF" if s.lora_off else f"LoRa heard directly by {heard} vehicle(s)"
             self._blog(s, f"{tag} by the ESP32: {lora}; {via} ({fate})")
 
-    def hardware_position(self, lat: float, lon: float, speed_kmh: float) -> bool:
-        """GPS from the real box (MQTT telemetry, display only): your ★ car follows it on the map.
-        A car that crashed through the box drives again once that crash is over."""
-        v = next((x for x in self.vehicles.values() if x.is_user), None)
+    # ------------------------------------------------------------ the Wokwi box lives in your ★ car
+    # The MAP is the world. Your ★ car is placed, held and driven on the map as usual, and the box
+    # fitted in it reads its GPS from the car (hardware_gps, sent down to it every second). So a
+    # Wokwi crash happens wherever you put the car: inside a red zone it goes out by satellite + LoRa.
+    def _user_car(self):
+        return next((x for x in self.vehicles.values() if x.is_user), None)
+
+    def hardware_gps(self):
+        """GPS fix for the box fitted in your ★ car: (lat, lon, km/h), or None if there is no car.
+        A held or crashed car reports 0 km/h (it is standing still)."""
+        v = self._user_car()
         if v is None:
+            return None
+        if self.hw_gps_t is None:
+            self._feed("info", f"Real ESP32 black box (Wokwi) fitted in {v.name}: it reads its GPS from the map")
+        self.hw_gps_t = self.t
+        moving = v.state == "driving" and not v.held
+        return v.lat, v.lon, (v.speed_kmh if moving else 0.0)
+
+    def hardware_linked(self) -> bool:
+        return self.hw_gps_t is not None and self.t - self.hw_gps_t < HW_LINK_S
+
+    def hardware_hit(self) -> bool:
+        """The box felt an impact: a real crash stops the car. Your ★ car halts where it is, so the
+        box then sees its GPS speed drop to 0 (the sudden-stop vote). Unsigned; it only stops the car."""
+        v = self._user_car()
+        if v is None or v.state != "driving" or v.held:
             return False
-        if v.state == "crashed":
-            active = [x for x in self.sessions.values() if x.vehicle_id == v.id and x.state in ("countdown", "sending")]
-            if active or not any(x.vehicle_id == v.id and x.hardware for x in self.sessions.values()):
-                return False
-            v.state = "driving"
-        if v.state != "driving":
+        v.held = True
+        self._feed("crash", f"{v.name}: the Wokwi black box felt an impact, the car stops here")
+        return True
+
+    def hardware_armed(self) -> bool:
+        """The box was reset and is armed again: your ★ car, if the box had crashed it and that crash
+        is over, is back on the road (held; press Drive to go on)."""
+        v = self._user_car()
+        if v is None or v.state != "crashed":
             return False
-        if not getattr(v, "_hw_linked", False):
-            v._hw_linked = True
-            self._feed("info", f"{v.name} now follows the GPS of the real ESP32 black box (Wokwi)")
-        v.pos, v.held, v.path = self.net.locate(lat, lon), True, []
-        v.speed_kmh = max(0.0, min(speed_kmh, 200.0))
-        self._update_vehicle_geo()
+        mine = [x for x in self.sessions.values() if x.vehicle_id == v.id]
+        if not mine or not all(x.hardware for x in mine) or any(x.state in ("countdown", "sending") for x in mine):
+            return False
+        v.state, v.held, v.path = "driving", True, []
+        v.speed_kmh = v.speed_kmh or getattr(v, "cruise_kmh", 40.0)
+        self._feed("info", f"{v.name}: black box re-armed, the car is back on the road (press Drive to go on)")
         return True
 
     def _hardware_session(self, a: FlashAlert) -> Session:
         """The firmware box is fitted in YOUR car (the ★ vehicle): the crash happens to that car,
-        moved to the box's GPS position on the road. If your car has already crashed (or there
+        where it is on the map (the box reads its GPS from it; if the box is running on its own
+        GPS instead, the car is moved to the packet's position). If your car has already crashed (or there
         is none), a separate car stands in for the box. A new crash from the box (after it was
         re-armed) happens to your car again."""
         dev = a.device_id
@@ -859,10 +887,13 @@ class World:
         self.gs.register_device(dev, label, v.kind)      # the station's alert names your car
         for p in [k for k in self.popups if k[0] == v.id]:
             del self.popups[p]
-        v.pos, v.state, v.speed_kmh, v.held, v.path = pos, "crashed", 0.0, True, []
+        v.cruise_kmh = v.speed_kmh or getattr(v, "cruise_kmh", 40.0)
+        if not (v.is_user and self.hardware_linked()):
+            v.pos = pos          # box not reading the map: put the car where its own GPS says
+        v.state, v.speed_kmh, v.held, v.path = "crashed", 0.0, True, []
         self._update_vehicle_geo()
         sid = next(self._sid)
-        s = Session(sid, v.id, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(pos.route, pos.s),
+        s = Session(sid, v.id, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(v.pos.route, v.pos.s),
                     in_network=v.in_network, flags=int(a.flags), msg_id=a.msg_id,
                     state="sending", t_sent=self.t, hardware=True, speed_before=0.0)
         s.baseline = self._baseline(s)

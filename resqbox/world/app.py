@@ -166,7 +166,7 @@ def create_world_app(profile: str = "demo", seed: int | None = None, tick_s: flo
         b = getattr(app.state, "mqtt", None)
         return {"ok": True, "rooms": len(rooms),
                 "mqtt": None if b is None else {"broker": b.host, "connected": b.client.is_connected(),
-                                                 "packets": b.received}}
+                                                 "packets": b.received, "boxes_on": sorted(b.boxes)}}
 
     @app.get("/classic")
     def classic():
