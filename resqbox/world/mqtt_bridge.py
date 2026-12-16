@@ -2,12 +2,17 @@
 whose shared internet gateway the hosting edge may refuse).
 
 The box publishes each signed packet, as hex text, to a public MQTT broker:
-    resqbox/v1/<room>/up        payload: "<hex>"   (or "hello" to ask for the time,
-                                         or "pos <lat> <lon> <km/h>": GPS, moves your car on the map)
+    resqbox/v1/<room>/up        payload: "<hex>"    a signed packet
+                                         "hello"    asks for the time (and says the box is on)
+                                         "live"     the box is still on (every 10 s)
+                                         "hit"      the box felt an impact: your car stops on the map
+                                         "armed"    the box was reset: your crashed car may drive again
 and listens on
     resqbox/v1/<room>/down      payload: "ack <hex>"  (station-signed confirmation)
                                          "time <unix seconds>"
                                          "rej <reason>"
+                                         "gps <lat> <lon> <km/h>"  every second: the box's GPS is
+                                                   your ★ car on the map (the map is the world)
 
 Plain MQTT is fine here: every packet carries its HMAC tag and the ground station checks it
 exactly as on every other path, so anyone can publish to the topic but nobody can forge an
@@ -49,10 +54,15 @@ class MqttBridge:
         self.client.on_message = self._on_message
         self.client.reconnect_delay_set(1, 30)
         self.received = 0
+        self.boxes: dict[str, float] = {}     # room -> when its box last spoke (monotonic s)
+
+    BOX_TIMEOUT_S = 60.0
+    GPS_EVERY_S = 1.0
 
     def start(self):
         self.client.connect_async(self.host, self.port, keepalive=30)
         self.client.loop_start()
+        self.loop.call_later(self.GPS_EVERY_S, self._gps_tick)
         log.warning("MQTT bridge: %s:%s topic %s", self.host, self.port, TOPIC_UP)
 
     def stop(self):
@@ -71,27 +81,43 @@ class MqttBridge:
         self.loop.call_soon_threadsafe(self._handle, parts[2], text)
 
     # event loop (same thread as the simulation) --------------------------------
+    def _gps_tick(self):
+        """Every second, tell each box that is on where its car is on the map."""
+        try:
+            self.push_gps()
+        finally:
+            self.loop.call_later(self.GPS_EVERY_S, self._gps_tick)
+
+    def push_gps(self):
+        now = time.monotonic()
+        for room, seen in list(self.boxes.items()):
+            if now - seen > self.BOX_TIMEOUT_S:
+                del self.boxes[room]
+                continue
+            world = self.rooms.get(room)          # only a map someone has open
+            fix = world.hardware_gps() if world is not None else None
+            if fix:
+                self.client.publish(f"resqbox/v1/{room}/down", "gps %.6f %.6f %.1f" % fix)
+
     def _handle(self, room: str, text: str):
         down = f"resqbox/v1/{room}/down"
-        if text == "hello":
-            self.client.publish(down, f"time {int(time.time())}")
-            return
-        if text.startswith("pos "):
-            # unsigned display data: only moves a car in a room someone already has open
+        if text in ("hello", "live", "hit", "armed") or text.startswith("pos "):
+            self.boxes[room] = time.monotonic()
             world = self.rooms.get(room)
-            try:
-                lat, lon, kmh = (float(x) for x in text.split()[1:4])
-            except ValueError:
-                return
-            if world is not None and -90 <= lat <= 90 and -180 <= lon <= 180:
-                world.hardware_position(lat, lon, kmh)
-            return
+            if text == "hello":
+                self.client.publish(down, f"time {int(time.time())}")
+            elif text == "hit" and world is not None:
+                world.hardware_hit()
+            elif text == "armed" and world is not None:
+                world.hardware_armed()
+            return                                 # "pos" (older firmware): the map is the world now
         if not HEX_RE.fullmatch(text) or len(text) % 2:
             return
         raw = bytes.fromhex(text)
         if not self._signed_by_firmware_box(raw):
             return
         self.received += 1
+        self.boxes[room] = time.monotonic()
         try:
             world = self.get_world(room)
         except Exception:

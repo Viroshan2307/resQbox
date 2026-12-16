@@ -143,8 +143,8 @@ def test_firmware_box_with_signal_goes_over_mobile_network():
 def test_firmware_box_in_dead_zone_uses_satellite_and_lora():
     w, T, pushed = _hw_world()
     r1 = w.net.routes["R1"]
-    lat, lon = r1.point_at(r1.length * 0.72)                          # ghat section: no signal
-    assert w.hardware_position(lat, lon, 40.0)                       # your car follows the box GPS
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))              # you put your car in the ghat dead zone
+    lat, lon, _ = w.hardware_gps()                                    # the box reads its GPS from your car
     assert not w.vehicles[USER].in_network
     r = w.hardware_uplink(_box_alert(w, T, lat, lon))
     assert r["path"] == "satellite + LoRa" and not pushed
@@ -163,8 +163,8 @@ def test_firmware_box_in_dead_zone_with_sky_blocked_and_no_lora_never_gets_out()
     for vid in [v for v in w.vehicles if v != USER]:                 # nobody around to hear LoRa
         del w.vehicles[vid]
     r1 = w.net.routes["R1"]
-    lat, lon = r1.point_at(r1.length * 0.72)
-    w.hardware_position(lat, lon, 40.0)
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))
+    lat, lon, _ = w.hardware_gps()
     w.hardware_uplink(_box_alert(w, T, lat, lon))
     s = next(x for x in w.sessions.values() if x.hardware)
     s.lora_off = True
@@ -219,10 +219,62 @@ def test_mqtt_bridge_handles_box_packets():
     assert any(x.hardware for x in w.sessions.values())
     w.hw_push(b"\x03\x01")                    # a confirmation the sim delivers later goes to the box
     assert sent[-1] == ("resqbox/v1/wokwi/down", "ack 0301")
-    b._handle("wokwi", "pos 11.2500 78.2610 37.5")   # GPS moves your car
-    assert w.vehicles[USER].speed_kmh == 37.5 or w.vehicles[USER].state == "crashed"
+    before = (w.vehicles[USER].lat, w.vehicles[USER].lon)
+    b._handle("wokwi", "pos 11.2500 78.2610 37.5")   # older firmware: ignored, the map is the world
+    assert (w.vehicles[USER].lat, w.vehicles[USER].lon) == before
+    sent.clear()
+    b.push_gps()                                       # the box hears where its car is
+    assert sent and sent[-1][0] == "resqbox/v1/wokwi/down" and sent[-1][1].startswith("gps ")
     n = len(sent)
     b._handle("junk1", "zz-not-hex")
     b._handle("junk2", alert.encode(b"k" * 32).hex())
     assert len(sent) == n and set(rooms) == {"wokwi"}
     loop.close()
+
+
+def test_map_decides_where_your_car_is_and_the_box_follows_it():
+    """Placing, Hold and Drive on the map are never overridden by the box: the box reads its GPS
+    from your car, an impact stops the car where it is, the crash happens there, and once the box
+    is re-armed the car can drive on."""
+    w, T, pushed = _hw_world()
+    car = w.vehicles[USER]
+    r1 = w.net.routes["R1"]
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.30))
+    w.hold_vehicle(USER, False)                                       # Drive
+    s0 = car.pos.s
+    lat, lon, kmh = w.hardware_gps()
+    assert kmh > 4 and (lat, lon) == (car.lat, car.lon)
+    _run(w, T, 20)
+    assert car.pos.s != s0 and not car.held                           # it really drives
+    assert w.hardware_gps()[:2] == (car.lat, car.lon)                 # and the box GPS goes with it
+    w.hold_vehicle(USER, True)
+    assert w.hardware_gps()[2] == 0.0                                 # held = standing still
+    w.hold_vehicle(USER, False)
+
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))              # into the dead zone
+    w.hardware_gps()
+    assert w.hardware_hit()                                           # the box felt an impact
+    assert car.held and w.hardware_gps()[2] == 0.0                    # the car stops where it is
+    where = (car.lat, car.lon)
+    w.hardware_uplink(_box_alert(w, T, where[0] + 0.0004, where[1]))  # box GPS rounding: car stays put
+    assert car.state == "crashed" and (car.lat, car.lon) == where and not car.in_network
+    s = next(x for x in w.sessions.values() if x.hardware)
+    assert s.pos.s == car.pos.s
+    _run(w, T, 30)
+    assert s.state == "confirmed"
+    assert w.hardware_armed()                                         # box reset: car back on the road
+    assert car.state == "driving" and car.held and car.speed_kmh > 4
+    w.hold_vehicle(USER, False)
+    s1 = car.pos.s
+    _run(w, T, 10)
+    assert car.pos.s != s1                                            # Drive works again
+
+
+def test_box_running_on_its_own_gps_still_places_the_crash():
+    """Without the live map feeding it, the box uses its GPS module and the car goes there."""
+    w, T, pushed = _hw_world()
+    r1 = w.net.routes["R1"]
+    lat, lon = r1.point_at(r1.length * 0.72)
+    w.hardware_uplink(_box_alert(w, T, lat, lon))
+    car = w.vehicles[USER]
+    assert car.state == "crashed" and abs(car.lat - lat) < 1e-3 and not car.in_network

@@ -32,8 +32,11 @@ public:
     virtual size_t poll(uint8_t *out) = 0;
     // One-line status for the screen, e.g. "Wi-Fi ok" or "LoRa SF9".
     virtual const char *status() const = 0;
-    // Position for the live map (display only, unsigned). Called often; send it sparingly.
-    virtual void telemetry(double lat, double lon, double kmh) { (void)lat; (void)lon; (void)kmh; }
+    // Short unsigned note for the live map: "hit" (impact felt, the car stops) or "armed".
+    virtual void note(const char *what) { (void)what; }
+    // Simulator only: a GPS fix taken from your car on the live map (the map is the world).
+    // True once per new fix. Real radios never have one; the box then uses its own GPS.
+    virtual bool map_gps(double &lat, double &lon, double &kmh) { (void)lat; (void)lon; (void)kmh; return false; }
     // Unix time from the network, 0 if unknown.
     virtual uint32_t network_time() const { return 0; }
 };

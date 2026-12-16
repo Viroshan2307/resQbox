@@ -120,6 +120,7 @@ static bool volunteer_coming = false;
 static double lat = 0, lon = 0, speed_kmh = 0;
 static bool have_fix = false;
 static double last_fix_at = -1e9;
+static double map_fix_at = -1e9;     // last GPS fix taken from your car on the live map (simulator)
 static float last_g = 1.0f;
 
 static double now_s() { return millis() / 1000.0; }
@@ -272,7 +273,8 @@ static void draw(double t) {
     oled.setCursor(0, 12);
     switch (state) {
         case ARMED:
-            if (have_fix && t - last_fix_at < 5) oled.printf("GPS %.4f,%.4f\n%3.0f km/h", lat, lon, speed_kmh);
+            if (have_fix && t - last_fix_at < 5)
+                oled.printf("%s %.4f,%.4f\n%3.0f km/h", t - map_fix_at < 3 ? "MAP" : "GPS", lat, lon, speed_kmh);
             else oled.printf("GPS: no fix\n");
             oled.printf("  |a| %.2fg\ntilt %3.0f deg\n", last_g, det.tilt_deg);
             oled.printf("%s\n", n_radios ? radios[0]->status() : "no radio");
@@ -351,13 +353,24 @@ void loop() {
     static uint32_t next_imu_us = 0, next_draw_ms = 0;
     double t = now_s();
 
-    // GPS: NMEA in, one speed sample per fix
+    // GPS. In the simulator with the live map open, the box is fitted in your car on the map and
+    // reads its position and speed from there (the map is the world). Otherwise: the GPS module (NMEA).
+    for (int i = 0; i < n_radios; i++) {
+        double la, lo, v;
+        if (radios[i]->map_gps(la, lo, v)) {
+            if (t - map_fix_at > 30) Serial.println("[gps] using your car's position on the live map");
+            lat = la; lon = lo; speed_kmh = v;
+            have_fix = true; last_fix_at = map_fix_at = t;
+            det.update_gps(t, speed_kmh);
+        }
+    }
+    bool map_gps = t - map_fix_at < 3;
     while (GPSSerial.available()) gps.encode(GPSSerial.read());
-    if (gps.location.isUpdated() && gps.location.isValid()) {
+    if (!map_gps && gps.location.isUpdated() && gps.location.isValid()) {
         lat = gps.location.lat(); lon = gps.location.lng();
         have_fix = true; last_fix_at = t;
     }
-    if (gps.speed.isUpdated() && gps.location.isValid()) {
+    if (!map_gps && gps.speed.isUpdated() && gps.location.isValid()) {
         speed_kmh = gps.speed.kmph();
         det.update_gps(t, speed_kmh);
     }
@@ -409,9 +422,17 @@ void loop() {
         while ((n = radios[i]->poll(buf)) > 0) on_packet(buf, n);
     }
 
-    // while driving, tell the map where the car is (display only; crash packets carry their own signed position)
-    if (state == ARMED && have_fix && t - last_fix_at < 3)
-        for (int i = 0; i < n_radios; i++) radios[i]->telemetry(lat, lon, speed_kmh);
+    // tell the live map: an impact stops your car there (then the GPS speed drops: sudden-stop vote),
+    // and when the box is armed again your crashed car may drive on
+    static double hit_told = -1e9;
+    static BoxState told_state = CANCELLED;
+    if (state == ARMED && det.has_impact && t - det.last_impact_t < 1 && t - hit_told > 3) {
+        hit_told = t;
+        for (int i = 0; i < n_radios; i++) radios[i]->note("hit");
+    }
+    if (state == ARMED && told_state != ARMED)
+        for (int i = 0; i < n_radios; i++) radios[i]->note("armed");
+    told_state = state;
 
     leds_and_buzzer(t);
     // 4 screen updates a second; none while the radio is in a TLS handshake (see radio.h)

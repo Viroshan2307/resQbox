@@ -3,9 +3,12 @@
  * (In the Wokwi simulator the hosting edge refused the TLS handshake from Wokwi's
  * shared internet gateway.) Plain MQTT to a public broker, port 1883:
  *
- *   publish   resqbox/v1/{RQ_ROOM}/up     "<packet hex>"   (and "hello" to ask the time,
- *                                         "pos <lat> <lon> <km/h>" so your car follows the box on the map)
+ *   publish   resqbox/v1/{RQ_ROOM}/up     "<packet hex>"   "hello" (asks the time)   "live" (every 10 s)
+ *                                         "hit" (impact felt: your car stops on the map)   "armed"
  *   subscribe resqbox/v1/{RQ_ROOM}/down   "ack <hex>"  "time <unix>"  "rej <reason>"
+ *                                         "gps <lat> <lon> <km/h>": your ★ car on the live map, every
+ *                                         second while the map is open. The box uses it as its GPS,
+ *                                         so it is wherever you put / drive the car on the map.
  *
  * The ground station subscribes to the same broker (resqbox/world/mqtt_bridge.py).
  * Every packet and every confirmation is HMAC-signed, so a public topic is fine: anyone can
@@ -53,8 +56,15 @@ public:
 
     const char *status() const override { return stat; }
 
-    void telemetry(double lat, double lon, double kmh) override {
-        pos_lat = lat; pos_lon = lon; pos_kmh = kmh; pos_fresh = true;
+    void note(const char *what) override {
+        strncpy(note_buf, what, sizeof note_buf - 1); note_buf[sizeof note_buf - 1] = 0;
+        note_fresh = true;
+    }
+
+    bool map_gps(double &lat, double &lon, double &kmh) override {
+        if (!gps_fresh) return false;
+        lat = gps_lat; lon = gps_lon; kmh = gps_kmh; gps_fresh = false;
+        return true;
     }
 
     uint32_t network_time() const override {
@@ -71,8 +81,9 @@ private:
     char stat[24];
     char up[48], down[48];
     volatile uint32_t srv_time = 0, srv_time_ms = 0;
-    volatile double pos_lat = 0, pos_lon = 0, pos_kmh = 0;
-    volatile bool pos_fresh = false;
+    volatile double gps_lat = 0, gps_lon = 0, gps_kmh = 0;
+    volatile bool gps_fresh = false, note_fresh = false;
+    char note_buf[16];
     static RqMqttUplink *self_;
 
     static void task_entry(void *self) { static_cast<RqMqttUplink *>(self)->run(); }
@@ -97,6 +108,11 @@ private:
             }
             Serial.printf("[mqtt] confirmation from the station (%u B)\n", f.len);
             xQueueSend(me->rxq, &f, 0);
+        } else if (!strncmp(msg, "gps ", 4)) {
+            double la, lo, v;
+            if (sscanf(msg + 4, "%lf %lf %lf", &la, &lo, &v) == 3) {
+                me->gps_lat = la; me->gps_lon = lo; me->gps_kmh = v; me->gps_fresh = true;
+            }
         } else if (!strncmp(msg, "rej ", 4)) {
             Serial.printf("[mqtt] station REJECTED the packet: %s\n", msg + 4);
         }
@@ -144,7 +160,7 @@ private:
     void run() {
         connect_wifi();
         connect_mqtt();
-        uint32_t next_hello = millis() + 15000, next_pos = 0;
+        uint32_t next_hello = millis() + 15000, next_live = millis() + 10000;
         for (;;) {
             if (!mqtt.connected()) connect_mqtt();
             mqtt.loop();
@@ -152,12 +168,16 @@ private:
                 mqtt.publish(up, "hello");
                 next_hello = millis() + 15000;
             }
-            if (pos_fresh && (int32_t)(millis() - next_pos) >= 0) {        // GPS for the map, every 2 s
-                char p[64];
-                snprintf(p, sizeof p, "pos %.6f %.6f %.1f", (double)pos_lat, (double)pos_lon, (double)pos_kmh);
-                mqtt.publish(up, p);
-                pos_fresh = false;
-                next_pos = millis() + 2000;
+            if (srv_time && (int32_t)(millis() - next_live) >= 0) {       // "still on": keeps the map GPS coming
+                mqtt.publish(up, "live");
+                next_live = millis() + 10000;
+            }
+            if (note_fresh) {
+                char n[16];
+                strncpy(n, note_buf, sizeof n); n[sizeof n - 1] = 0;
+                note_fresh = false;
+                mqtt.publish(up, n);
+                Serial.printf("[mqtt] told the map: %s\n", n);
             }
             RqFrame f;
             if (xQueueReceive(txq, &f, pdMS_TO_TICKS(50)) == pdTRUE) upload(f);
