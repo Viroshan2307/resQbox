@@ -85,6 +85,7 @@ private:
     volatile bool gps_fresh = false, note_fresh = false;
     char note_buf[16];
     static RqMqttUplink *self_;
+    int connects = 0;
 
     static void task_entry(void *self) { static_cast<RqMqttUplink *>(self)->run(); }
     void set_status(const char *s) { strncpy(stat, s, sizeof stat - 1); stat[sizeof stat - 1] = 0; }
@@ -121,8 +122,22 @@ private:
     void connect_wifi() {
         set_status("Wi-Fi connecting");
         WiFi.mode(WIFI_STA);
-        WiFi.begin(RQ_WIFI_SSID, RQ_WIFI_PASS, RQ_WIFI_CHANNEL);
-        while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(250));
+        // Retry instead of waiting forever, and say what is happening. After two tries on the fixed
+        // channel, scan all channels. In Wokwi a crossed-out Wi-Fi icon above the simulation means
+        // Wokwi's own network gateway is down: nothing in this code can fix that, reload Wokwi.
+        for (int attempt = 1; WiFi.status() != WL_CONNECTED; attempt++) {
+            Serial.printf("[wifi] joining \"%s\" (try %d)\n", RQ_WIFI_SSID, attempt);
+            WiFi.disconnect();
+            if (attempt <= 2) WiFi.begin(RQ_WIFI_SSID, RQ_WIFI_PASS, RQ_WIFI_CHANNEL);
+            else WiFi.begin(RQ_WIFI_SSID, RQ_WIFI_PASS);
+            for (int i = 0; i < 60 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(250));
+            if (WiFi.status() != WL_CONNECTED) {
+                Serial.printf("[wifi] not connected after 15 s (status %d). In Wokwi: is the Wi-Fi icon above "
+                              "the simulation crossed out? Then reload the Wokwi page and press play again\n",
+                              (int)WiFi.status());
+                set_status("No Wi-Fi: retrying");
+            }
+        }
         Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
         configTime(0, 0, "pool.ntp.org", "time.google.com");
     }
@@ -132,13 +147,22 @@ private:
         mqtt.setServer(RQ_MQTT_HOST, RQ_MQTT_PORT);
         mqtt.setCallback(on_message);
         mqtt.setBufferSize(512);
-        char id[32];
-        snprintf(id, sizeof id, "resqbox-%08lX-%04X", (unsigned long)RQ_DEVICE_ID, (unsigned)(esp_random() & 0xFFFF));
+        mqtt.setKeepAlive(60);
+        mqtt.setSocketTimeout(10);
+        // A unique client id per run. Wokwi's random numbers repeat from run to run, and two
+        // clients with the same id knock each other off the broker (endless reconnects), so mix
+        // in the wall-clock time from NTP (waits up to 5 s for it).
+        for (int i = 0; i < 20 && time(nullptr) < 1700000000; i++) vTaskDelay(pdMS_TO_TICKS(250));
+        char id[40];
+        snprintf(id, sizeof id, "resqbox-%08lX-%08lX-%04X", (unsigned long)RQ_DEVICE_ID,
+                 (unsigned long)(time(nullptr) ^ micros()), (unsigned)(esp_random() & 0xFFFF));
         while (!mqtt.connected()) {
             if (WiFi.status() != WL_CONNECTED) connect_wifi();
             if (mqtt.connect(id)) {
                 mqtt.subscribe(down);
                 Serial.printf("[mqtt] connected to %s, room \"%s\"\n", RQ_MQTT_HOST, RQ_ROOM);
+                if (++connects > 1)
+                    Serial.printf("[mqtt] reconnect #%d. Many of these? Close any other Wokwi tab running this box\n", connects - 1);
                 set_status("MQTT ok, server?");
                 mqtt.publish(up, "hello");   // the station answers with the time
             } else {

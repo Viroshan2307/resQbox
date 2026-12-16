@@ -55,7 +55,15 @@
 #define RQ_CANCEL_WINDOW_S  15.0
 #define RQ_RETRY_S          10.0     // resend every this many seconds until the station confirms (design: 30)
 #define RQ_MAX_RETRIES      60
-#define RQ_SOS_HOLD_MS      3000     // hold SOS this long for a manual alert
+// SOS button: 0 = one click starts a manual alert (Wokwi: a mouse click is a short press);
+// on the real box use 3000 (hold 3 s) so a knock cannot press it. Either way the 15 s cancel
+// window runs first, so CANCEL still stops a press by mistake.
+#define RQ_SOS_HOLD_MS      0
+// Wokwi: one hard hit is enough for a crash, whatever the car is doing. Any slider move that
+// makes |a| >= this many g (e.g. accelX to -2 g or +2 g, or Y to 2 g) = CRASH on its own.
+// 0 = use the profile's value (bench 6 g, vehicle 12 g), which needs a second sign (sudden stop
+// or rollover) for an ordinary impact.
+#define RQ_SEVERE_G         2.0
 
 // ---- pins: ESP32 DevKit as wired in Wokwi (diagram.json). On the real LoRa board several of
 // these are taken by the radio or the built-in OLED: move them to free pins from its pinout.
