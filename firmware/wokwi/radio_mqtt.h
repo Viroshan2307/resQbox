@@ -121,8 +121,22 @@ private:
     void connect_wifi() {
         set_status("Wi-Fi connecting");
         WiFi.mode(WIFI_STA);
-        WiFi.begin(RQ_WIFI_SSID, RQ_WIFI_PASS, RQ_WIFI_CHANNEL);
-        while (WiFi.status() != WL_CONNECTED) vTaskDelay(pdMS_TO_TICKS(250));
+        // Retry instead of waiting forever, and say what is happening. After two tries on the fixed
+        // channel, scan all channels. In Wokwi a crossed-out Wi-Fi icon above the simulation means
+        // Wokwi's own network gateway is down: nothing in this code can fix that, reload Wokwi.
+        for (int attempt = 1; WiFi.status() != WL_CONNECTED; attempt++) {
+            Serial.printf("[wifi] joining \"%s\" (try %d)\n", RQ_WIFI_SSID, attempt);
+            WiFi.disconnect();
+            if (attempt <= 2) WiFi.begin(RQ_WIFI_SSID, RQ_WIFI_PASS, RQ_WIFI_CHANNEL);
+            else WiFi.begin(RQ_WIFI_SSID, RQ_WIFI_PASS);
+            for (int i = 0; i < 60 && WiFi.status() != WL_CONNECTED; i++) vTaskDelay(pdMS_TO_TICKS(250));
+            if (WiFi.status() != WL_CONNECTED) {
+                Serial.printf("[wifi] not connected after 15 s (status %d). In Wokwi: is the Wi-Fi icon above "
+                              "the simulation crossed out? Then reload the Wokwi page and press play again\n",
+                              (int)WiFi.status());
+                set_status("No Wi-Fi: retrying");
+            }
+        }
         Serial.printf("[wifi] connected, IP %s\n", WiFi.localIP().toString().c_str());
         configTime(0, 0, "pool.ntp.org", "time.google.com");
     }
