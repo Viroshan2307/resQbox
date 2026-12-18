@@ -36,11 +36,6 @@
 #include <TinyGPSPlus.h>
 #endif
 
-// HMAC-SHA256 for resqbox_protocol.h (mbedTLS, built into the ESP32 SDK)
-void rq_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[32]) {
-    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, key_len, msg, msg_len, out);
-}
-
 // ------------------------------------------------------------------ types
 struct Incident {                 // one crash we heard about
     bool used = false;
@@ -60,6 +55,15 @@ struct Incident {                 // one crash we heard about
 struct Pending { bool used = false; double at = 0; uint8_t hops = 0; uint8_t len = 0; uint8_t data[RQ_MAX_FRAME]; };
 struct Confirm { bool used = false; double until = 0, next = 0; uint8_t pkt[RQ_ACK_LEN]; };
 struct Seen { uint8_t type; uint32_t dev; uint16_t msg; uint8_t status; double t; };
+
+// The Arduino IDE / Wokwi writes prototypes for every function in a .ino just
+// above the FIRST function in the file. So all types used in function
+// signatures (Incident, ...) must be declared above this line, before any function.
+
+// HMAC-SHA256 for resqbox_protocol.h (mbedTLS, built into the ESP32 SDK)
+void rq_hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *msg, size_t msg_len, uint8_t out[32]) {
+    mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, key_len, msg, msg_len, out);
+}
 
 // ------------------------------------------------------------------ state
 static uint8_t KEY[32];
