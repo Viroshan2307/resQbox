@@ -97,3 +97,24 @@ def test_volunteer_unit_timings_match_the_map_simulation():
     assert val("RQ_RELAY_HOLDOFF_S") == engine.RELAY_HOLDOFF_S
     assert val("RQ_CONFIRM_REPEAT_S") == engine.CONFIRM_REPEAT_S
     assert val("RQ_CONFIRM_FOR_S") == engine.CONFIRM_REPEAT_FOR_S
+
+
+@pytest.mark.parametrize("sketch", ["wokwi", "wokwi-volunteer"])
+def test_sketch_types_declared_before_first_function(sketch):
+    """The Arduino IDE / Wokwi puts a prototype of every .ino function just above
+    the first function in the file. A struct used in a function signature but
+    declared below that point breaks the build ("'X' does not name a type")."""
+    import re
+    lines = (FW / sketch / "sketch.ino").read_text().splitlines()
+    func = re.compile(r"^(?:static\s+)?[A-Za-z_][\w\s\*&:<>]*?\b(\w+)\s*\(([^;]*)\)\s*\{")
+    first = next(i for i, l in enumerate(lines) if func.match(l))
+    types = {m.group(1): i for i, l in enumerate(lines)
+             if (m := re.match(r"^(?:struct|class|enum)\s+(\w+)", l))}
+    for i, l in enumerate(lines):
+        m = func.match(l)
+        if not m:
+            continue
+        sig = l[: l.index("{")]
+        for name, at in types.items():
+            if re.search(rf"\b{name}\b", sig):
+                assert at < first, f"{sketch}: {name} (line {at+1}) is used by line {i+1} but declared after the first function (line {first+1})"
