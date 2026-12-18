@@ -96,6 +96,9 @@ class Vehicle:
     relays_done: int = 0
     held: bool = False              # user parked it here with "Hold my car" (it stays put)
     board: bool = False             # a real firmware volunteer unit (Wokwi / ESP32) on the shared air
+    board_km: float = 1.0           # a unit stays parked this far from your ★ car (its RQ_START_KM) ...
+    board_follow: bool = True       # ... until you drag it somewhere yourself
+    board_anchor: tuple | None = None   # where your car was when the unit was last parked near it
 
 
 @dataclass
@@ -342,7 +345,8 @@ class World:
         self._carriers_tick()
         self._ambulances_tick(dt)
         for p in self.popups.values():
-            if p.state == "pending" and now - p.created > POPUP_TIMEOUT_S:
+            if p.state == "pending" and now - p.created > POPUP_TIMEOUT_S and not getattr(
+                    self.vehicles.get(p.vehicle_id), "board", False):
                 p.state = "no_answer"
         if now - self._last_gs_tick >= 1.0:
             self._last_gs_tick = now
@@ -406,6 +410,10 @@ class World:
         self._update_vehicle_geo()
         where = "inside a NO-NETWORK zone" if not v.in_network else "with mobile signal"
         self._feed("info", f"{v.name} moved on the map ({where})")
+        if v.board:
+            v.board_follow = False          # you put it there: it stays
+        elif v.is_user:
+            self._place_boards(v.lat, v.lon, "near your car")
         return {"lat": v.lat, "lon": v.lon, "in_network": v.in_network}
 
     def hold_vehicle(self, vehicle_id: int, held: bool):
@@ -617,6 +625,13 @@ class World:
         if v.board:                 # a real volunteer unit: its own firmware decides (relay, Accept, upload)
             if self.air_push:
                 self.air_push(v.id, f"rx {hops} {raw.hex()}")
+            ptype, dev, msg, _ = peek_header(raw)
+            s = self._session_by(dev, msg) if ptype is PacketType.ALERT else None
+            if s and (vid, s.id) not in self.popups and v.state != "crashed":
+                # show on the map that the unit heard it; it is answered on the board's own ACCEPT button
+                a = decode(raw, None)
+                self.popups[(vid, s.id)] = Popup(vid, s.id, round(distance_km(v.lat, v.lon, a.lat, a.lon), 2),
+                                                 bearing_deg(v.lat, v.lon, a.lat, a.lon), self.t, hops=hops)
             return
         if v.is_user and self.hw_air and self.air_push:
             self.air_push(None, f"rx {hops} {raw.hex()}")     # the real box in your car hears it too
@@ -670,6 +685,8 @@ class World:
         p = self.popups.get((vid, sid))
         if p is None or p.state not in ("pending", "standby"):
             raise ValueError("no open request for this vehicle")
+        if self.vehicles[vid].board:
+            raise ValueError("this is a real volunteer unit: press ACCEPT on its Wokwi board")
         v, s = self.vehicles[vid], self.sessions[sid]
         if not accept:
             p.state = "declined"
@@ -860,6 +877,8 @@ class World:
         s = next((x for x in self.sessions.values() if x.hardware and x.device == dev and x.msg_id == msg), None)
         if s is not None and s.lora_off:
             return False                       # "LoRa off" on the map: the box's radio is dead
+        if s is None and ptype is PacketType.ALERT and v.state == "driving":
+            self._place_boards(v.lat, v.lon, "around the crash")    # SOS without an impact
         heard = self._lora_broadcast(v.lat, v.lon, [raw], exclude=v.id, hops=max(0, int(hops)))
         if s is not None and ptype is PacketType.ALERT:
             self._blog(s, f"ESP32 LoRa radio: heard directly by {heard} vehicle(s) within {self.lora_range_km:g} km")
@@ -880,7 +899,8 @@ class World:
         me = self._user_car()
         pos = self._road_point_at_distance(me.lat, me.lon, km) if me else Pos(next(iter(self.net.routes)), 0.5)
         v = self.add_vehicle(node, f"Volunteer unit {node:08X}", "car", pos, 1, 0.0)   # the id on its screen
-        v.board, v.held = True, True
+        v.board, v.held, v.board_km = True, True, km
+        v.board_anchor = (me.lat, me.lon) if me else None
         self._update_vehicle_geo()
         self._feed("volunteer", f"{v.name} (real ESP32 firmware) joined {distance_km(me.lat, me.lon, v.lat, v.lon):.1f} km "
                                 f"from your car" if me else f"{v.name} (real ESP32 firmware) joined")
@@ -897,6 +917,42 @@ class World:
                 if e < err:
                     best, err = Pos(rid, sp), e
         return best
+
+    def _place_boards(self, lat, lon, where: str):
+        """Volunteer units stay parked their RQ_START_KM from your ★ car (wherever you move it, and
+        where it crashes), so a crash is always heard by the units that are meant to be near it.
+        A unit you dragged yourself, or one that is driving to help, stays where it is."""
+        moved = []
+        for v in self.vehicles.values():
+            if v.board and v.board_follow and v.state == "driving":
+                if v.board_anchor and distance_km(lat, lon, *v.board_anchor) < 0.05:
+                    continue                    # already parked around this spot
+                v.board_anchor = (lat, lon)
+                v.pos = self._road_point_at_distance(lat, lon, v.board_km)
+                v.held, v.path = True, []
+                moved.append(f"{v.name[-8:]} {v.board_km:g} km")
+        if moved:
+            self._update_vehicle_geo()
+            self._feed("volunteer", f"Volunteer units parked {where}: " + ", ".join(moved))
+
+    def board_reset(self, node: int):
+        """RESET on a volunteer unit: it forgets its crashes, and its car parks again its
+        RQ_START_KM from your ★ car, ready for the next one."""
+        v = self.vehicles.get(node)
+        if v is None or not v.board:
+            return False
+        for k in [k for k in self.popups if k[0] == node]:
+            del self.popups[k]
+        v.carry.clear()
+        v.state, v.path, v.held, v.board_follow = "driving", [], True, True
+        v.speed_kmh = 0.0
+        me = self._user_car()
+        if me is not None:
+            v.pos = self._road_point_at_distance(me.lat, me.lon, v.board_km)
+            v.board_anchor = (me.lat, me.lon)
+        self._update_vehicle_geo()
+        self._feed("volunteer", f"{v.name} was reset and parks {v.board_km:g} km from your car")
+        return True
 
     def board_gone(self, node: int):
         v = self.vehicles.get(node)
@@ -982,7 +1038,10 @@ class World:
         """The box felt an impact: a real crash stops the car. Your ★ car halts where it is, so the
         box then sees its GPS speed drop to 0 (the sudden-stop vote). Unsigned; it only stops the car."""
         v = self._user_car()
-        if v is None or v.state != "driving" or v.held:
+        if v is None or v.state != "driving":
+            return False
+        self._place_boards(v.lat, v.lon, "around the crash")
+        if v.held:
             return False
         v.held = True
         self._feed("crash", f"{v.name}: the Wokwi black box felt an impact, the car stops here")
@@ -1013,6 +1072,8 @@ class World:
         hw_crashed = {x.vehicle_id for x in self.sessions.values() if x.hardware}
         v = next((x for x in self.vehicles.values()
                   if x.is_user and (x.state != "crashed" or x.id in hw_crashed)), None)
+        if v is not None and v.state == "driving":
+            self._place_boards(v.lat, v.lon, "around the crash")
         if v is None:
             v = self.vehicles.get(dev) or self.add_vehicle(dev, HW_DEVICES[dev], "car", pos, 1, 0.0)
         label = f"{v.name} (real ESP32 black box)" if v.is_user else HW_DEVICES[dev]
@@ -1181,6 +1242,7 @@ class World:
                         "crash_vehicle": self.vehicles[self.sessions[p.session_id].vehicle_id].name,
                         "distance_km": p.distance_km, "bearing": round(p.bearing), "compass": compass(p.bearing),
                         "flags": flag_names(self.sessions[p.session_id].flags), "hops": p.hops,
+                        "board": bool(getattr(self.vehicles.get(p.vehicle_id), "board", False)),
                         **self._carry_state(p)}
                        for p in self.popups.values() if p.vehicle_id in self.vehicles],
             "ambulances": [{"id": a.id, "base": a.base, "hospital": a.hospital, "state": a.state, "lat": a.lat,

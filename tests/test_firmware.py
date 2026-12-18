@@ -60,7 +60,7 @@ def test_wokwi_diagram_wiring_matches_config():
     pin = lambda name: cfg.split(f"#define {name}")[1].split()[0]
     expect = [("imu1:SDA", "PIN_I2C_SDA"), ("imu1:SCL", "PIN_I2C_SCL"), ("oled1:SDA", "PIN_I2C_SDA"),
               ("oled1:SCL", "PIN_I2C_SCL"), ("gps1:TX", "PIN_GPS_RX"), ("bz1:2", "PIN_BUZZER"),
-              ("btn1:1.l", "PIN_BTN_CANCEL"), ("btn2:1.l", "PIN_BTN_SOS"),
+              ("btn1:1.l", "PIN_BTN_CANCEL"), ("btn2:1.l", "PIN_BTN_SOS"), ("btn3:1.l", "PIN_BTN_RESET"),
               ("r1:2", "PIN_LED_RED"), ("r2:2", "PIN_LED_AMBER"), ("r3:2", "PIN_LED_GREEN")]
     for part_pin, define in expect:
         assert (part_pin, f"esp:{pin(define)}") in conns, f"{part_pin} should go to GPIO {pin(define)} ({define})"
@@ -86,7 +86,7 @@ def test_volunteer_diagram_wiring_matches_config():
     cfg = (FW / "wokwi-volunteer" / "config.h").read_text()
     pin = lambda name: cfg.split(f"#define {name}")[1].split()[0]
     for part_pin, define in [("oled1:SDA", "PIN_I2C_SDA"), ("oled1:SCL", "PIN_I2C_SCL"), ("bz1:2", "PIN_BUZZER"),
-                             ("btn1:1.l", "PIN_BTN_ACCEPT"), ("r1:2", "PIN_LED_ALERT"), ("r2:2", "PIN_LED_GATEWAY")]:
+                             ("btn1:1.l", "PIN_BTN_ACCEPT"), ("btn2:1.l", "PIN_BTN_RESET"), ("r1:2", "PIN_LED_ALERT"), ("r2:2", "PIN_LED_GATEWAY")]:
         assert (part_pin, f"esp:{pin(define)}") in conns, f"{part_pin} should go to GPIO {pin(define)} ({define})"
 
 

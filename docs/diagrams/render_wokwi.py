@@ -28,10 +28,10 @@ DIAGRAM, OUT, TITLE = UNITS["box"]
 MM = 3.7795  # px per mm, as in the Wokwi part artwork
 
 NAMES = {"esp": "ESP32 DevKit", "imu1": "MPU6050 (motion)", "oled1": "SSD1306 OLED", "gps1": "GPS (NEO-6M stand-in)",
-         "bz1": "Buzzer", "led1": "", "led2": "", "led3": "", "btn1": "", "btn2": "", "r1": "", "r2": "", "r3": ""}
+         "bz1": "Buzzer", "led1": "", "led2": "", "led3": "", "btn1": "", "btn2": "", "btn3": "", "r1": "", "r2": "", "r3": ""}
 ROW_NAMES = {"led1": "Red LED (alert)", "led2": "Amber LED (helper coming)", "led3": "Green LED (confirmed)",
-             "btn1": "CANCEL button", "btn2": "SOS button"}
-ROW_NAMES_VOL = {"led1": "Red LED (crash nearby)", "led2": "Blue LED (gateway: has network)", "btn1": "ACCEPT button"}
+             "btn1": "CANCEL button", "btn2": "SOS button", "btn3": "RESET button"}
+ROW_NAMES_VOL = {"led1": "Red LED (crash nearby)", "led2": "Blue LED (gateway: has network)", "btn1": "ACCEPT button", "btn2": "RESET button"}
 PIN_LABEL = {"esp": lambda p: ("GPIO" + p) if p.isdigit() else p}
 
 

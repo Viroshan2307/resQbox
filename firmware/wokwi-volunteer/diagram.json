@@ -78,6 +78,17 @@
         "label": "ACCEPT",
         "key": "a"
       }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btn2",
+      "top": 220,
+      "left": 220,
+      "attrs": {
+        "color": "yellow",
+        "label": "RESET",
+        "key": "r"
+      }
     }
   ],
   "connections": [
@@ -173,6 +184,18 @@
     ],
     [
       "btn1:2.l",
+      "esp:GND.3",
+      "black",
+      []
+    ],
+    [
+      "btn2:1.l",
+      "esp:27",
+      "yellow",
+      []
+    ],
+    [
+      "btn2:2.l",
       "esp:GND.3",
       "black",
       []

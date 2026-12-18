@@ -444,3 +444,66 @@ def test_mqtt_bridge_volunteer_unit_messages():
     w.board_gone(node)
     assert node not in w.vehicles
     loop.close()
+
+
+def test_units_stay_near_your_car_so_a_crash_is_heard_and_shown_on_the_map():
+    """VIRO's run: units joined, then the ★ car was moved/driven far away and crashed. The units must
+    still hear it by themselves (beep on the board), the map shows it, and only the board's ACCEPT answers."""
+    import pytest
+    w, T, pushed, to = _air_world()
+    for vid in [v for v in w.vehicles if v != USER]:
+        del w.vehicles[vid]
+    w.lora_loss = 0.0
+    near = 0x5E000021
+    w.add_board(near, 1.0)
+    r1 = w.net.routes["R1"]
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))             # car moved after the unit joined
+    car, u = w.vehicles[USER], w.vehicles[near]
+    assert distance_km(car.lat, car.lon, u.lat, u.lon) < 1.6         # the unit parked near it again
+    w.hold_vehicle(USER, False)
+    _run(w, T, 30)                                                    # the car drives away ...
+    w.hardware_gps()
+    assert w.hardware_hit()                                           # ... and crashes
+    assert distance_km(car.lat, car.lon, u.lat, u.lon) < 1.6
+    alert = _box_alert(w, T, car.lat, car.lon, msg=21)
+    w.hardware_uplink(alert, via="MQTT", lora=False)
+    w.hardware_air_tx(alert, 0)
+    _run(w, T, 2)
+    assert (0, alert) in _rx(to, near)                                # heard directly: the board beeps
+    snap = w.snapshot()
+    pop = [p for p in snap["popups"] if p["vehicle_id"] == near]
+    assert pop and pop[0]["board"] and pop[0]["state"] == "pending"   # shown on the map
+    with pytest.raises(ValueError):
+        w.answer_popup(near, pop[0]["session_id"], True)              # not from the web page
+    _run(w, T, 60)
+    assert w.popups[(near, pop[0]["session_id"])].state == "pending"  # waits for the board's button
+    # a unit you dragged stays where you put it
+    w.move_vehicle(near, *r1.point_at(r1.length * 0.1))
+    spot = (u.lat, u.lon)
+    w.board_reset(near)                                               # RESET on the unit
+    assert not [k for k in w.popups if k[0] == near] and u.state == "driving" and u.board_follow
+    assert distance_km(car.lat, car.lon, u.lat, u.lon) < 1.6 and spot != (u.lat, u.lon)
+
+
+def test_mqtt_bridge_reset_buttons():
+    import asyncio
+    from resqbox.world.engine import World
+    from resqbox.world.mqtt_bridge import MqttBridge
+    rooms = {}
+    def get_world(room):
+        return rooms.setdefault(room, World(seed=1))
+    loop = asyncio.new_event_loop()
+    b = MqttBridge(get_world, loop, host="127.0.0.1", port=1, rooms=rooms)
+    b.client.publish = lambda topic, payload: None
+    w = get_world("wokwi")
+    b._handle("wokwi", "hello air")
+    node = 0x5E00BEEF
+    b._handle_node("wokwi", node, "vhello 1.0")
+    w.vehicles[node].state = "responding"
+    b._handle_node("wokwi", node, "vreset")                           # RESET on the unit
+    assert w.vehicles[node].state == "driving"
+    w.crash(next(v for v in w.vehicles if v != node and not w.vehicles[v].is_user), "impact")
+    assert w.sessions
+    b._handle("wokwi", "reset")                                       # RESET on the box = map Reset
+    assert not w.sessions and node in w.vehicles and w.vehicles[node].board
+    loop.close()

@@ -182,6 +182,8 @@ class MqttBridge:
             t = self._tx(text)
             if t:
                 world.board_tx(node, t[1], t[0])
+        elif text == "vreset":
+            world.board_reset(node)
         elif text.startswith("gw "):
             h = text[3:].strip()
             if HEX_RE.fullmatch(h) and len(h) % 2 == 0:
@@ -207,7 +209,7 @@ class MqttBridge:
                 self._wire(world, room)
                 world.hardware_air_tx(t[1], t[0])
             return
-        if text in ("hello", "hello air", "live", "hit", "armed") or text.startswith("pos "):
+        if text in ("hello", "hello air", "live", "hit", "armed", "reset") or text.startswith("pos "):
             self.boxes[room] = time.monotonic()
             world = self.rooms.get(room)
             if text.startswith("hello"):
@@ -222,6 +224,10 @@ class MqttBridge:
                 world.hardware_hit()
             elif text == "armed" and world is not None:
                 world.hardware_armed()
+            elif text == "reset" and world is not None:
+                world.reset()                      # RESET on the box = the map's Reset button
+                world._feed("info", "RESET pressed on the Wokwi black box: the map starts again")
+                self.push_gps()                    # volunteer units back on the map at once
             return                                 # "pos" (older firmware): the map is the world now
         if not HEX_RE.fullmatch(text) or len(text) % 2:
             return
