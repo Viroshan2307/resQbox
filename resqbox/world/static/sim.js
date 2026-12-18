@@ -75,7 +75,7 @@ async function fetchRealRoads() {
 }
 
 function vehIcon(v) {
-  const cls = ["veh", v.is_user ? "user" : "", v.state, v.carrying ? "carry" : "", v.held ? "held" : ""].join(" ");
+  const cls = ["veh", v.is_user ? "user" : "", v.board ? "board" : "", v.state, v.carrying ? "carry" : "", v.held ? "held" : ""].join(" ");
   return L.divIcon({ className: "", html: `<div class="vwrap"><div class="${cls}">${ICON[v.kind] || "🚗"}</div></div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
 }
 
@@ -86,16 +86,17 @@ function drawWorld() {
     const key = [v.state, v.is_user, v.carrying > 0, v.kind, v.held].join("|");
     let m = markers[v.id];
     if (!m) {
-      m = markers[v.id] = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.is_user ? 900 : 500, draggable: !!v.is_user }).addTo(L_.dyn);
+      const drag = !!(v.is_user || v.board);
+      m = markers[v.id] = L.marker([v.lat, v.lon], { icon: vehIcon(v), zIndexOffset: v.is_user ? 900 : v.board ? 800 : 500, draggable: drag }).addTo(L_.dyn);
       m.on("click", () => { $("#cveh").value = v.id; drawMoveCtl(); });
-      if (v.is_user) {
+      if (drag) {
         m.on("dragstart", () => { m._drag = true; });
         m.on("dragend", async () => { const p = m.getLatLng(); await moveVehicle(v.id, p.lat, p.lng); m._drag = false; });
       }
     } else if (!m._drag) m.setLatLng([v.lat, v.lon]);
-    if (v.is_user && m.dragging) { if (v.state === "driving") m.dragging.enable(); else m.dragging.disable(); }
+    if ((v.is_user || v.board) && m.dragging) { if (v.state === "driving") m.dragging.enable(); else m.dragging.disable(); }
     if (m._k !== key) { m.setIcon(vehIcon(v)); m._k = key; }
-    m.bindTooltip(`${esc(v.name)}<br>${v.state}${v.state === "driving" ? `, ${Math.round(v.speed)} km/h` : ""}<br>${v.in_network ? "mobile signal" : "<b>no mobile signal</b>"}${v.carrying ? "<br>carrying an alert copy" : ""}${v.relaying ? "<br>broadcasting station confirmation" : ""}`);
+    m.bindTooltip(`${esc(v.name)}${v.board ? "<br><b>real ESP32 firmware (Wokwi)</b>, drag to move" : ""}<br>${v.state}${v.state === "driving" ? `, ${Math.round(v.speed)} km/h` : ""}<br>${v.in_network ? "mobile signal" : "<b>no mobile signal</b>"}${v.carrying ? "<br>carrying an alert copy" : ""}${v.relaying ? "<br>broadcasting station confirmation" : ""}`);
   });
   Object.keys(markers).forEach((id) => { if (!seen.has(+id)) { L_.dyn.removeLayer(markers[id]); delete markers[id]; } });
   // LoRa reach around active crashes
@@ -106,7 +107,14 @@ function drawWorld() {
     loraCircles[s.id].setRadius(W.lora.range_km * 1000);
     loraCircles[s.id].setStyle({ opacity: s.lora_off ? 0.15 : 1, fillOpacity: s.lora_off ? 0 : 0.05 });
   });
-  Object.keys(loraCircles).forEach((id) => { if (!active.has(+id)) { L_.dyn.removeLayer(loraCircles[id]); delete loraCircles[id]; } });
+  // LoRa reach of each firmware volunteer unit
+  W.vehicles.filter((v) => v.board).forEach((v) => {
+    const k = "u" + v.id;
+    active.add(k);
+    if (!loraCircles[k]) loraCircles[k] = L.circle([v.lat, v.lon], { radius: W.lora.range_km * 1000, color: "#3fb950", weight: 1, dashArray: "3 6", fillOpacity: 0.02 }).addTo(L_.dyn);
+    loraCircles[k].setLatLng([v.lat, v.lon]).setRadius(W.lora.range_km * 1000);
+  });
+  Object.keys(loraCircles).forEach((id) => { if (!active.has(+id) && !active.has(id)) { L_.dyn.removeLayer(loraCircles[id]); delete loraCircles[id]; } });
   // LoRa hops (last few seconds)
   if (!linkLayer) linkLayer = L.layerGroup().addTo(map);
   linkLayer.clearLayers();
@@ -195,7 +203,7 @@ function boxHTML(s) {
   const loraBtn = ["countdown", "sending"].includes(s.state) ? `<button class="mini ${s.lora_off ? "on" : ""}" data-lora="${s.id}:${s.lora_off ? 0 : 1}" title="Simulate a destroyed LoRa antenna on this car">${s.lora_off ? "LoRa OFF (turn on)" : "Turn LoRa off"}</button>` : "";
   const btns = `<div class="row wrap" style="margin-top:8px">${s.state === "countdown" ? `<button class="go" data-cancel="${s.id}">CANCEL (I'm OK)</button><button class="danger" data-now="${s.id}">SEND NOW</button>` : ""}${loraBtn}${s.state === "countdown" || s.state === "not_detected" || s.state === "cancelled" ? "" : `<button class="mini" data-pkt="${s.id}" title="See the exact bytes this box sends to the satellite">📦 View packet</button>`}</div>`;
   if (s.state === "sending" && s.lora_off && !s.in_network && W.sat.blocked) st += `<div class="sub" style="color:#ff9a95">LoRa off and sky blocked: nothing can get out. The box keeps retrying.</div>`;
-  return `<div class="box"><div class="row between"><h3>Black box · ${esc(s.vehicle)}</h3><span class="muted small">${esc(ST.crash_types[s.crash_type] || ST.hw_crash_type)} · ${s.hardware ? "Wi-Fi uplink" : s.in_network ? "mobile signal" : "NO SIGNAL"}</span></div>
+  return `<div class="box"><div class="row between"><h3>Black box · ${esc(s.vehicle)}</h3><span class="muted small">${esc(ST.crash_types[s.crash_type] || ST.hw_crash_type)} · ${s.hardware ? (s.in_network ? "mobile signal · LoRa" : "NO SIGNAL · satellite + LoRa") : s.in_network ? "mobile signal" : "NO SIGNAL"}</span></div>
     <div class="top" style="margin-top:6px"><div class="led ${led}"></div><div class="lcd"><div class="big">${big}</div><div class="st">${st}</div></div>${buzz}</div>${btns}
     <ul class="blog">${s.log.slice().reverse().map(([t, x]) => `<li><span class="t">${rel(t)}</span>${esc(x)}</li>`).join("")}</ul></div>`;
 }

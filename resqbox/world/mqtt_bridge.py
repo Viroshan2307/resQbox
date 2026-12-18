@@ -1,22 +1,29 @@
-"""MQTT bridge for black boxes that cannot reach the server over HTTPS (e.g. the Wokwi simulator,
-whose shared internet gateway the hosting edge may refuse).
+"""MQTT bridge for firmware units that cannot reach the server over HTTPS (e.g. the Wokwi simulator,
+whose shared internet gateway the hosting edge may refuse), and the shared LoRa "air".
 
-The box publishes each signed packet, as hex text, to a public MQTT broker:
-    resqbox/v1/<room>/up        payload: "<hex>"    a signed packet
-                                         "hello"    asks for the time (and says the box is on)
-                                         "live"     the box is still on (every 10 s)
-                                         "hit"      the box felt an impact: your car stops on the map
-                                         "armed"    the box was reset: your crashed car may drive again
-and listens on
-    resqbox/v1/<room>/down      payload: "ack <hex>"  (station-signed confirmation)
-                                         "time <unix seconds>"
-                                         "rej <reason>"
-                                         "gps <lat> <lon> <km/h>"  every second: the box's GPS is
-                                                   your ★ car on the map (the map is the world)
+Crash box (one per room):
+    resqbox/v1/<room>/up        "<hex>"      a signed packet over its satellite / mobile modem
+                                "tx <hops> <hex>"  the same bytes from its own LoRa radio (newer firmware)
+                                "hello" / "hello air"  asks for the time ("air": it has a LoRa radio)
+                                "live" (every 10 s)  "hit" (impact: your car stops)  "armed"
+    resqbox/v1/<room>/down      "ack <hex>"  station-signed confirmation (satellite / mobile downlink)
+                                "time <unix>"  "rej <reason>"
+                                "gps <lat> <lon> <km/h>"  your ★ car on the map, every second
+                                "rx <hops> <hex>"  what its LoRa radio hears on the shared air
 
-Plain MQTT is fine here: every packet carries its HMAC tag and the ground station checks it
-exactly as on every other path, so anyone can publish to the topic but nobody can forge an
-alert or a confirmation. Enabled with RESQBOX_MQTT=1 (broker: RESQBOX_MQTT_HOST, default
+Volunteer unit <id> (8 hex digits, 5Exxxxxx):
+    resqbox/v1/<room>/n/<id>/up    "vhello <km>"  joins, parked about <km> from your ★ car
+                                   "live"  "tx <hops> <hex>"  (its LoRa radio)
+                                   "gw <hex>"  upload over its mobile signal (gateway)
+                                   "pos <lat> <lon>"  real board with its own GPS
+    resqbox/v1/<room>/n/<id>/down  "time <unix>"
+                                   "gps <lat> <lon> <km/h> <net 0/1> <LoRa range km> <max hops>"
+                                   "rx <hops> <hex>"  "ack <hex>"  (station reply to its upload)
+
+The air itself is the simulation's LoRa model (range by terrain, loss, hop limit, relays by the
+map's vehicles), so units, the crash box and the map's cars all hear each other the same way.
+Plain MQTT is fine: every packet carries its HMAC tag and the ground station checks it exactly
+as on every other path. Enabled with RESQBOX_MQTT=1 (broker: RESQBOX_MQTT_HOST, default
 broker.hivemq.com, port RESQBOX_MQTT_PORT, default 1883).
 """
 from __future__ import annotations
@@ -30,6 +37,8 @@ import uuid
 
 log = logging.getLogger("resqbox.mqtt")
 TOPIC_UP = "resqbox/v1/+/up"
+TOPIC_NODE_UP = "resqbox/v1/+/n/+/up"
+NODE_RE = re.compile(r"[0-9a-fA-F]{8}")
 ROOM_RE = re.compile(r"[A-Za-z0-9-]{3,24}")
 HEX_RE = re.compile(r"[0-9a-fA-F]{2,256}")
 
@@ -55,6 +64,8 @@ class MqttBridge:
         self.client.reconnect_delay_set(1, 30)
         self.received = 0
         self.boxes: dict[str, float] = {}     # room -> when its box last spoke (monotonic s)
+        self.box_air: set[str] = set()        # rooms whose box has its own LoRa radio
+        self.nodes: dict[tuple[str, int], list] = {}   # (room, id) -> [last seen, km asked for]
 
     BOX_TIMEOUT_S = 60.0
     GPS_EVERY_S = 1.0
@@ -72,13 +83,17 @@ class MqttBridge:
     # paho thread -------------------------------------------------------------
     def _on_connect(self, client, userdata, flags, reason_code, properties=None):
         client.subscribe(TOPIC_UP, qos=0)
+        client.subscribe(TOPIC_NODE_UP, qos=0)
 
     def _on_message(self, client, userdata, msg):
         parts = msg.topic.split("/")
-        if len(parts) != 4 or not ROOM_RE.fullmatch(parts[2]):
+        if len(parts) < 4 or not ROOM_RE.fullmatch(parts[2]):
             return
-        text = msg.payload.decode("ascii", "replace").strip()
-        self.loop.call_soon_threadsafe(self._handle, parts[2], text)
+        text = msg.payload.decode("ascii", "replace").strip()[:600]
+        if len(parts) == 4:
+            self.loop.call_soon_threadsafe(self._handle, parts[2], text)
+        elif len(parts) == 6 and parts[3] == "n" and NODE_RE.fullmatch(parts[4]):
+            self.loop.call_soon_threadsafe(self._handle_node, parts[2], int(parts[4], 16), text)
 
     # event loop (same thread as the simulation) --------------------------------
     def _gps_tick(self):
@@ -95,16 +110,113 @@ class MqttBridge:
                 del self.boxes[room]
                 continue
             world = self.rooms.get(room)          # only a map someone has open
-            fix = world.hardware_gps() if world is not None else None
+            if world is None:
+                continue
+            self._wire(world, room)
+            fix = world.hardware_gps()
             if fix:
                 self.client.publish(f"resqbox/v1/{room}/down", "gps %.6f %.6f %.1f" % fix)
+        for (room, node), (seen, km) in list(self.nodes.items()):
+            world = self.rooms.get(room)
+            if now - seen > self.BOX_TIMEOUT_S:
+                del self.nodes[(room, node)]
+                if world is not None:
+                    world.board_gone(node)
+                continue
+            if world is None:
+                continue
+            self._wire(world, room)
+            if node not in world.vehicles:         # map was reset: the unit is still on, put it back
+                world.add_board(node, km)
+            fix = world.board_gps(node)
+            if fix:
+                self.client.publish(self._node_down(room, node), "gps %.6f %.6f %.1f %d %.1f %d" % fix)
+
+    @staticmethod
+    def _node_down(room: str, node: int) -> str:
+        return f"resqbox/v1/{room}/n/{node:08X}/down"
+
+    def _wire(self, world, room: str):
+        """Give a room's world its links to the firmware units."""
+        down = f"resqbox/v1/{room}/down"
+        world.hw_air = room in self.box_air
+        world.hw_push = lambda ack, down=down: self.client.publish(down, f"ack {ack.hex()}")
+        world.air_push = lambda node, text, room=room: self.client.publish(
+            f"resqbox/v1/{room}/down" if node is None else self._node_down(room, node), text)
+
+    @staticmethod
+    def _tx(text: str):
+        """ "tx <hops> <hex>" -> (hops, bytes) or None."""
+        f = text.split()
+        if len(f) != 3 or not f[1].isdigit() or not HEX_RE.fullmatch(f[2]) or len(f[2]) % 2:
+            return None
+        return min(int(f[1]), 15), bytes.fromhex(f[2])
+
+    def _handle_node(self, room: str, node: int, text: str):
+        """A volunteer unit (firmware) in a room."""
+        from .engine import BOARD_FIRST, BOARD_LAST
+        if not BOARD_FIRST <= node <= BOARD_LAST:
+            return
+        down = self._node_down(room, node)
+        if text.startswith("vhello"):
+            try:
+                km = max(0.1, min(float(text.split()[1]), 30.0)) if len(text.split()) > 1 else 1.0
+            except ValueError:
+                km = 1.0
+            self.nodes[(room, node)] = [time.monotonic(), km]
+            self.client.publish(down, f"time {int(time.time())}")
+            world = self.rooms.get(room)
+            if world is not None:
+                self._wire(world, room)
+                world.add_board(node, km)
+            return
+        if (room, node) not in self.nodes:
+            self.client.publish(down, "who")          # server restarted: please say vhello again
+            return
+        self.nodes[(room, node)][0] = time.monotonic()
+        world = self.rooms.get(room)
+        if world is None or node not in world.vehicles:
+            return
+        self._wire(world, room)
+        if text.startswith("tx "):
+            t = self._tx(text)
+            if t:
+                world.board_tx(node, t[1], t[0])
+        elif text.startswith("gw "):
+            h = text[3:].strip()
+            if HEX_RE.fullmatch(h) and len(h) % 2 == 0:
+                world.board_upload(node, bytes.fromhex(h))
+        elif text.startswith("pos "):
+            try:
+                lat, lon = (float(x) for x in text.split()[1:3])
+            except ValueError:
+                return
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                world.board_position(node, lat, lon)
 
     def _handle(self, room: str, text: str):
         down = f"resqbox/v1/{room}/down"
-        if text in ("hello", "live", "hit", "armed") or text.startswith("pos "):
+        if text.startswith("tx "):                  # the box's own LoRa radio
+            t = self._tx(text)
+            if not t or not self._signed_by_firmware_box(t[1]):
+                return
+            self.boxes[room] = time.monotonic()
+            self.box_air.add(room)
+            world = self.rooms.get(room)
+            if world is not None:
+                self._wire(world, room)
+                world.hardware_air_tx(t[1], t[0])
+            return
+        if text in ("hello", "hello air", "live", "hit", "armed") or text.startswith("pos "):
             self.boxes[room] = time.monotonic()
             world = self.rooms.get(room)
-            if text == "hello":
+            if text.startswith("hello"):
+                if text == "hello air":
+                    self.box_air.add(room)
+                else:
+                    self.box_air.discard(room)
+                if world is not None:
+                    self._wire(world, room)
                 self.client.publish(down, f"time {int(time.time())}")
             elif text == "hit" and world is not None:
                 world.hardware_hit()
@@ -122,8 +234,8 @@ class MqttBridge:
             world = self.get_world(room)
         except Exception:
             return
-        world.hw_push = lambda ack, down=down: self.client.publish(down, f"ack {ack.hex()}")
-        res = world.hardware_uplink(raw, via="MQTT")
+        self._wire(world, room)
+        res = world.hardware_uplink(raw, via="MQTT", lora=not world.hw_air)
         if res.get("ack_hex"):
             self.client.publish(down, f"ack {res['ack_hex']}")
         elif not res.get("ok"):

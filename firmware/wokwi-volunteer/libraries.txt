@@ -1,0 +1,5 @@
+# Wokwi Library Manager list for the resQbox volunteer unit
+Adafruit SSD1306
+Adafruit GFX Library
+Adafruit BusIO
+PubSubClient

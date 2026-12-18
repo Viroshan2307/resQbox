@@ -58,10 +58,14 @@ Adafruit_SSD1306 oled(128, 64, &Wire, -1);
 TinyGPSPlus gps;
 HardwareSerial GPSSerial(2);
 
-RqRadio *radios[2];
+RqRadio *radios[3];
 int n_radios = 0;
 #if RQ_USE_WIFI && RQ_WIFI_VIA_MQTT
-RqMqttUplink wifi_radio;
+RqMqttLink mqtt_link;
+RqMqttUplink wifi_radio(mqtt_link, 0, RQ_USE_AIR ? "hello air" : "hello");
+#if RQ_USE_AIR
+RqAirRadio air_radio(mqtt_link);      // the box's LoRa on the simulated shared air
+#endif
 #elif RQ_USE_WIFI
 RqWifiUplink wifi_radio;
 #endif
@@ -116,6 +120,8 @@ static double next_tx = 0;
 static uint8_t eta_min = 0;
 static double confirmed_at = 0;
 static bool volunteer_coming = false;
+static uint32_t volunteer_ids[8];        // distinct volunteers who accepted this crash
+static int n_volunteers = 0;
 
 static double lat = 0, lon = 0, speed_kmh = 0;
 static bool have_fix = false;
@@ -189,6 +195,7 @@ static void start_sending() {
     t_sent = unix_now();
     retries = 0;
     volunteer_coming = false;
+    n_volunteers = 0;
     enter(SENDING);
     transmit();
 }
@@ -203,15 +210,21 @@ static void on_packet(const uint8_t *p, size_t n) {
     if (dev == RQ_DEVICE_ID && msg == msg_id) {
         // Only a confirmation signed with OUR key (i.e. by the ground station) stops the resending.
         if (!rq_verify(KEY, 32, p, n)) { Serial.println("[box] confirmation with a bad tag: ignored"); return; }
-        if (status == RQ_ACK_DISPATCHED && (state == SENDING || state == BEACON)) {
+        if (status == RQ_ACK_DISPATCHED && (state == SENDING || state == BEACON)) {   // (a repeat is ignored)
             eta_min = eta;
             confirmed_at = now_s();
             Serial.printf("[box] station CONFIRMED: ambulance dispatched, ETA %u min. Resending stopped.\n", eta);
             enter(CONFIRMED);
         }
-    } else if (status == RQ_ACK_VOLUNTEER_ACCEPTED && responder == RQ_DEVICE_ID && msg == msg_id && !volunteer_coming) {
-        volunteer_coming = true;   // a nearby driver accepted (signed with their key, not checked here)
-        Serial.printf("[box] volunteer %08lX accepted: help is coming\n", (unsigned long)dev);
+    } else if (status == RQ_ACK_VOLUNTEER_ACCEPTED && responder == RQ_DEVICE_ID && msg == msg_id &&
+               (state == SENDING || state == BEACON || state == CONFIRMED)) {
+        // a nearby driver accepted (signed with their own key, which the box cannot check: it only
+        // shows "help coming"; only the station's signed confirmation stops the resending)
+        for (int i = 0; i < n_volunteers; i++) if (volunteer_ids[i] == dev) return;
+        if (n_volunteers < 8) volunteer_ids[n_volunteers++] = dev;
+        volunteer_coming = true;
+        Serial.printf("[box] volunteer %08lX accepted: help coming (%d volunteer%s)\n",
+                      (unsigned long)dev, n_volunteers, n_volunteers == 1 ? "" : "s");
     }
 }
 
@@ -297,7 +310,8 @@ static void draw(double t) {
             oled.setTextSize(2);
             oled.printf("SOS #%d\n", retries + 1);
             oled.setTextSize(1);
-            oled.printf(volunteer_coming ? "Volunteer coming!\n" : "Waiting for station\n");
+            if (volunteer_coming) oled.printf("Help coming (%d vol)\n", n_volunteers);
+            else oled.printf("Waiting for station\n");
             oled.printf("%s\n", n_radios ? radios[0]->status() : "no radio");
             oled.printf("next try in %ds", (int)max(0.0, ceil(next_tx - t)));
             break;
@@ -307,7 +321,8 @@ static void draw(double t) {
             oled.setTextSize(2);
             if (left > 0) oled.printf("ETA %.0fmin\n", ceil(left)); else oled.printf("ARRIVING\n");
             oled.setTextSize(1);
-            oled.printf("Ambulance dispatched\nCANCEL = re-arm");
+            if (n_volunteers) oled.printf("+ %d volunteer(s)\nCANCEL = re-arm", n_volunteers);
+            else oled.printf("Ambulance dispatched\nCANCEL = re-arm");
             break;
         }
         case CANCELLED:
@@ -346,6 +361,9 @@ void setup() {
 
 #if RQ_USE_WIFI
     radios[n_radios++] = &wifi_radio;
+#endif
+#if RQ_USE_WIFI && RQ_WIFI_VIA_MQTT && RQ_USE_AIR
+    radios[n_radios++] = &air_radio;
 #endif
 #if RQ_USE_LORA
     radios[n_radios++] = &lora_radio;

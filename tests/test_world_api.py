@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from resqbox.world.app import create_world_app
+from resqbox.geo import distance_km
 
 USER = 0xB0C5A001
 
@@ -278,3 +279,168 @@ def test_box_running_on_its_own_gps_still_places_the_crash():
     w.hardware_uplink(_box_alert(w, T, lat, lon))
     car = w.vehicles[USER]
     assert car.state == "crashed" and abs(car.lat - lat) < 1e-3 and not car.in_network
+
+
+# ---------------------------------------------------------------- shared air: firmware units
+def _air_world():
+    """A world wired like the MQTT bridge does it, recording what goes to each unit."""
+    w, T, pushed = _hw_world()
+    to = {}
+    w.air_push = lambda node, text: to.setdefault(node, []).append(text)
+    w.hw_air = True
+    return w, T, pushed, to
+
+
+def _rx(to, node):
+    """Frames a unit heard on the air: [(hops, bytes)]."""
+    out = []
+    for m in to.get(node, []):
+        if m.startswith("rx "):
+            _, h, x = m.split()
+            out.append((int(h), bytes.fromhex(x)))
+    return out
+
+
+def test_volunteer_units_hear_the_box_accept_and_relay_over_the_shared_air():
+    from resqbox.protocol import Ack, AckStatus, PacketType, decode, demo_key, peek_header
+    from resqbox.world.engine import HW_DEVICES
+    w, T, pushed, to = _air_world()
+    for vid in [v for v in w.vehicles if v != USER]:                 # only firmware units around
+        del w.vehicles[vid]
+    w.sat.blocked = True                                             # nothing via satellite
+    r1 = w.net.routes["R1"]
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))             # your car in the dead zone
+    w.hardware_gps()
+    near, far = 0x5E000001, 0x5E000002
+    assert w.add_board(near, 1.0) and w.add_board(far, 4.0)
+    car = w.vehicles[USER]
+    dn = distance_km(car.lat, car.lon, w.vehicles[near].lat, w.vehicles[near].lon)
+    assert 0.5 < dn < 1.6 and w.board_gps(near)[3] in (0, 1)
+    w.lora_loss = 0.0
+    alert = _box_alert(w, T, car.lat, car.lon, msg=11)
+    w.hardware_uplink(alert, via="MQTT", lora=False)                  # the modem path (sky blocked)
+    assert w.hardware_air_tx(alert, 0)                                # the box's own LoRa radio
+    _run(w, T, 2)
+    heard = _rx(to, near)
+    assert heard and heard[0] == (0, alert)                           # the near unit heard it directly
+    # the near unit presses ACCEPT: a signed Accept goes back on the air
+    acc = Ack(near, 11, int(T[0]), AckStatus.VOLUNTEER_ACCEPTED, 0, responder_id=next(iter(HW_DEVICES))).encode(demo_key(near))
+    assert w.board_tx(near, acc, 0)
+    _run(w, T, 2)
+    assert any(f == acc for _, f in _rx(to, None))                    # the real box hears the Accept
+    s = next(x for x in w.sessions.values() if x.hardware)
+    assert near in s.volunteers and w.vehicles[near].state == "responding"
+    forged = Ack(near, 11, int(T[0]), AckStatus.VOLUNTEER_ACCEPTED, 0, responder_id=1).encode(b"x" * 32)
+    assert not w.board_tx(near, forged, 0)                            # a unit's Accept must carry its tag
+
+
+def test_gateway_unit_uploads_and_its_rebroadcast_confirms_the_box():
+    from resqbox.protocol import AckStatus, decode, demo_key
+    from resqbox.world.engine import HW_DEVICES
+    w, T, pushed, to = _air_world()
+    for vid in [v for v in w.vehicles if v != USER]:
+        del w.vehicles[vid]
+    w.sat.blocked = True
+    w.lora_loss = 0.0
+    r1 = w.net.routes["R1"]
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))
+    w.hardware_gps()
+    gw = 0x5E0000AA
+    w.add_board(gw, 1.0)
+    v = w.vehicles[gw]
+    # put the unit somewhere with signal but still within LoRa range of your car
+    best = None
+    for rid, r in w.net.routes.items():
+        for i in range(200):
+            la, lo = r.point_at(r.length * i / 199)
+            if w.in_network(la, lo) and distance_km(la, lo, w.vehicles[USER].lat, w.vehicles[USER].lon) < w.lora_range_km * 0.9:
+                best = (la, lo); break
+        if best: break
+    assert best, "no covered road within LoRa range"
+    w.move_vehicle(gw, *best)
+    assert w.board_gps(gw)[3] == 1                                    # the unit's GPS line says: network yes
+    alert = _box_alert(w, T, w.vehicles[USER].lat, w.vehicles[USER].lon, msg=12)
+    w.hardware_uplink(alert, via="MQTT", lora=False)
+    w.hardware_air_tx(alert, 0)
+    _run(w, T, 2)
+    assert _rx(to, gw)
+    assert w.board_upload(gw, alert)                                  # the unit uploads (gateway)
+    _run(w, T, 3)
+    acks = [bytes.fromhex(m.split()[1]) for m in to.get(gw, []) if m.startswith("ack ")]
+    assert acks, "the station's reply goes back to the unit"
+    dev = next(iter(HW_DEVICES))
+    assert decode(acks[0], demo_key(dev)).status == AckStatus.DISPATCHED
+    s = next(x for x in w.sessions.values() if x.hardware)
+    assert s.state == "sending"                                       # not until the unit rebroadcasts it
+    w.board_tx(gw, acks[0], 0)                                        # the unit's LoRa rebroadcast
+    _run(w, T, 2)
+    assert s.state == "confirmed" and s.confirmed_via.startswith("LoRa relay")
+    assert any(f == acks[0] for _, f in _rx(to, None))                # the real box heard it over the air
+    assert not pushed                                                 # ...not through a shortcut
+
+
+def test_unit_out_of_range_hears_only_through_a_relay():
+    w, T, pushed, to = _air_world()
+    for vid in [v for v in w.vehicles if v != USER]:
+        del w.vehicles[vid]
+    w.sat.blocked = True
+    w.lora_loss = 0.0
+    r1 = w.net.routes["R1"]
+    w.move_vehicle(USER, *r1.point_at(r1.length * 0.72))
+    w.hardware_gps()
+    near, far = 0x5E000011, 0x5E000012
+    w.add_board(near, 1.0)
+    w.add_board(far, w.lora_range_km + 3.0)
+    car, vf = w.vehicles[USER], w.vehicles[far]
+    if distance_km(car.lat, car.lon, vf.lat, vf.lon) <= w.lora_range_km:
+        return                                                        # roads too short here for this check
+    alert = _box_alert(w, T, car.lat, car.lon, msg=13)
+    w.hardware_uplink(alert, via="MQTT", lora=False)
+    w.hardware_air_tx(alert, 0)
+    _run(w, T, 2)
+    assert _rx(to, near) and not _rx(to, far)                         # out of range: nothing
+    vn = w.vehicles[near]
+    if distance_km(vn.lat, vn.lon, vf.lat, vf.lon) <= w.lora_range_km:
+        w.board_tx(near, alert, 1)                                    # the near unit relays (hop 1)
+        _run(w, T, 2)
+        assert (1, alert) in _rx(to, far)
+
+
+def test_mqtt_bridge_volunteer_unit_messages():
+    import asyncio
+    import time
+    from resqbox.protocol import CrashFlags, FlashAlert, demo_key
+    from resqbox.world.engine import HW_DEVICES, World
+    from resqbox.world.mqtt_bridge import MqttBridge
+    rooms = {}
+    def get_world(room):
+        return rooms.setdefault(room, World(seed=1))
+    sent = []
+    loop = asyncio.new_event_loop()
+    b = MqttBridge(get_world, loop, host="127.0.0.1", port=1, rooms=rooms)
+    b.client.publish = lambda topic, payload: sent.append((topic, payload))
+    w = get_world("wokwi")
+    b._handle("wokwi", "hello air")
+    assert b.box_air == {"wokwi"} and sent[-1][1].startswith("time ")
+    node = 0x5E00ABCD
+    b._handle_node("wokwi", node, "vhello 2.0")
+    assert sent[-1] == (f"resqbox/v1/wokwi/n/{node:08X}/down", sent[-1][1]) and sent[-1][1].startswith("time ")
+    assert node in w.vehicles and w.vehicles[node].board
+    sent.clear()
+    b.push_gps()
+    g = [p for t, p in sent if t.endswith(f"{node:08X}/down")]
+    assert g and g[0].startswith("gps ") and len(g[0].split()) == 7
+    dev = next(iter(HW_DEVICES))
+    alert = FlashAlert(dev, 5, int(time.time()), 11.27, 78.29, CrashFlags.IMPACT).encode(demo_key(dev))
+    b._handle("wokwi", alert.hex())                                   # modem path: no LoRa from the server
+    b._handle("wokwi", f"tx 0 {alert.hex()}")                         # the box's own radio
+    assert w.hw_air and any(x.hardware for x in w.sessions.values())
+    b._handle("wokwi", f"tx 0 {alert[:-1].hex()}00")                  # altered: ignored
+    b._handle_node("wokwi", 0x12345678, "vhello 1")                    # not a unit id: ignored
+    assert 0x12345678 not in w.vehicles
+    sent.clear()
+    b._handle_node("wokwi", 0x5E00FFFF, "live")                       # unknown unit (server restarted)
+    assert sent == [("resqbox/v1/wokwi/n/5E00FFFF/down", "who")]
+    w.board_gone(node)
+    assert node not in w.vehicles
+    loop.close()
