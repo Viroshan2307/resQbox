@@ -339,12 +339,27 @@ static void leds(double t) {
 }
 
 // ------------------------------------------------------------------ setup / loop
+// RESET: forget every crash heard, every queued relay and confirmation; the map parks this
+// unit's car again near your car.
+static void reset_unit() {
+    for (auto &i : inc) i = Incident();
+    for (auto &q : pending) q.used = false;
+    for (auto &c : confirms) c.used = false;
+    relayed_n = 0; uploaded_n = 0; accepts_n = 0;
+    focus = -1; beep_until = 0;
+#if RQ_USE_WIFI
+    mqtt_link.publish("vreset");
+#endif
+    Serial.println("[vol] RESET: all crashes forgotten, ready for the next one");
+}
+
 void setup() {
     Serial.begin(115200);
     delay(100);
     Serial.println("\nresQbox volunteer unit (ESP32)");
     pinMode(PIN_LED_ALERT, OUTPUT); pinMode(PIN_LED_GATEWAY, OUTPUT);
     pinMode(PIN_BTN_ACCEPT, INPUT_PULLUP);
+    pinMode(PIN_BTN_RESET, INPUT_PULLUP);
     pinMode(PIN_BUZZER, OUTPUT);
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     oled_ok = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
@@ -376,6 +391,7 @@ void loop() {
     static double next_pos = 0;
 #endif
     static bool btn_down = false; static double btn_since = 0;
+    static bool rst_down = false; static double rst_since = 0;
     static bool was_net = false;
     double t = now_s();
 
@@ -450,6 +466,14 @@ void loop() {
             if (focus >= 0 && inc[focus].used && !inc[focus].accepted) accept(inc[focus]);
             else Serial.println("[vol] ACCEPT: no crash to accept right now");
         }
+    }
+
+    // RESET button (one click): forget every crash and start again
+    bool r = digitalRead(PIN_BTN_RESET) == LOW;
+    if (r && !rst_down) { rst_down = true; rst_since = t; }
+    else if (!r && rst_down) {
+        rst_down = false;
+        if (t - rst_since > 0.03) reset_unit();
     }
 
     leds(t);

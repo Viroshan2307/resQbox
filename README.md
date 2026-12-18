@@ -342,12 +342,12 @@ Each visitor gets a separate simulation (up to 25 at once, idle ones dropped aft
 
 Before the boards arrive, the **real black box firmware** runs in [Wokwi](https://wokwi.com), a free online ESP32 simulator. Same code that will be flashed onto the hardware: it reads a virtual MPU6050 at 100 Hz, parses NMEA from a GPS, runs the crash detector, beeps and counts down 15 s on the OLED, then builds the real signed 30-byte alert and 33-byte report and resends them until the ground station's signed confirmation comes back. The crash appears on the live map.
 
-<p align="center"><img src="docs/images/wokwi-wiring.png" alt="Wokwi wiring: ESP32 DevKit with MPU6050, SSD1306 OLED, GPS stand-in chip, buzzer, red/amber/green LEDs, CANCEL and SOS buttons" width="100%"></p>
+<p align="center"><img src="docs/images/wokwi-wiring.png" alt="Wokwi wiring: ESP32 DevKit with MPU6050, SSD1306 OLED, GPS stand-in chip, buzzer, red/amber/green LEDs, CANCEL, SOS and RESET buttons" width="100%"></p>
 
 | In Wokwi | On the real board | Why |
 |---|---|---|
 | ESP32 DevKit | ESP32 WROOM-32 DevKit + SX1278 Ra-02 (433 MHz) | Same firmware; pins in `config.h` |
-| MPU6050, OLED, buzzer, LEDs, CANCEL / SOS buttons | The same parts | Wokwi has all of them |
+| MPU6050, OLED, buzzer, LEDs, CANCEL / SOS / RESET buttons | The same parts | Wokwi has all of them |
 | **GPS sim** custom chip (`gps-sim.chip.c`) | NEO-6M | Wokwi has no GPS part. **With the live map open, the box takes its GPS from your car (★) on the map**, so it is wherever you place and drive that car. Without the map, this chip sends real NMEA at 9600 baud along the Kolli Hills ghat road; a slider sets the speed, another drops the fix |
 | **LoRa "air"** on the live map, over MQTT (`RqAirRadio`) | SX1278 Ra-02 LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa part. The box's LoRa packets go to a shared simulated air at its car's position, heard by map vehicles and other Wokwi boards within range (below). The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the real board |
 | **Wi-Fi uplink** to the ground station, over MQTT (public broker) | Phone hotspot in the prototype; mobile / satellite modem later | Stands in for the mobile network or satellite path. The map decides which: mobile (about 1 s) if your car has signal, otherwise the simulated satellite. MQTT is used because the hosting edge refuses HTTPS from Wokwi's shared gateway (`RQ_WIFI_VIA_MQTT 0` = HTTPS instead) |
@@ -364,7 +364,7 @@ The ground station checks every packet from the box exactly as on the other path
 6. Make a crash: click the **MPU6050** and drag **accelX to −2 g** (or +2 g, or Y to 2 g: any hard hit of 2 g or more). One hard hit is a crash in the Wokwi build, whether your car is driving or on Hold. Your car stops on the map where it is. Or just **click SOS** for a manual alert.
 7. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait. Set accelX back to 0.
 8. The alert goes out from that spot by the normal paths: LoRa always, plus the mobile network if the car has signal, otherwise **satellite**, with the **LoRa relay** through nearby vehicles (Block sky and LoRa off work too). When the confirmation gets back, the box turns **green: "HELP IS COMING, ETA x min"**.
-9. Press **CANCEL** on the box to re-arm it and set **accelX back to 0** (the MPU reads 1.00 g at rest; until then the OLED reminds you and detection waits). Your car is back on the road; press **Drive**, and you can crash again as often as you like.
+9. Press **CANCEL** on the box to re-arm it (or **RESET** at any time: the box re-arms and the live map starts again, like its Reset button) and set **accelX back to 0** (the MPU reads 1.00 g at rest; until then the OLED reminds you and detection waits). Your car is back on the road; press **Drive**, and you can crash again as often as you like.
 
 In the Wokwi build one hit of 2 g or more is enough (`RQ_SEVERE_G` in `config.h`) and one click on SOS sends a manual alert (`RQ_SOS_HOLD_MS`). The real box uses the stricter design values: an ordinary impact needs a second sign (sudden stop or rollover), and SOS must be held 3 s. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
 
@@ -376,12 +376,14 @@ In the Wokwi build one hit of 2 g or more is enough (`RQ_SEVERE_G` in `config.h`
 
 Wokwi has no LoRa part, so the firmware's LoRa radio talks to a **shared simulated air** on the live map instead (`RqAirRadio` in `radio_mqtt.h`). A board's transmission goes out at **its car's position on the map** and is heard by every board and every map vehicle within LoRa range (the map's terrain setting: 2, 5 or 10 km, with packet loss and the relay hop limit). The map's own cars relay, carry and upload exactly as before, so Wokwi boards and simulated cars work together. On the real boards, `RqLoRaRadio` (an SX1278 Ra-02 at 433 MHz) takes its place; the crash logic, packets and retries do not change.
 
-<p align="center"><img src="docs/images/wokwi-volunteer-wiring.png" alt="Wokwi wiring of the volunteer unit: ESP32, SSD1306 OLED, buzzer, red and blue LEDs, ACCEPT button" width="100%"></p>
+<p align="center"><img src="docs/images/wokwi-volunteer-wiring.png" alt="Wokwi wiring of the volunteer unit: ESP32, SSD1306 OLED, buzzer, red and blue LEDs, ACCEPT and RESET buttons" width="100%"></p>
 
-The **volunteer unit** (`firmware/wokwi-volunteer/`, ESP32 + OLED + buzzer + ACCEPT button + 2 LEDs):
+The **volunteer unit** (`firmware/wokwi-volunteer/`, ESP32 + OLED + buzzer + ACCEPT and RESET buttons + 2 LEDs):
 
-- hears a crash alert, beeps, and shows how far and which way it is: **"CRASH NEARBY 1.2 km NE"**
+- stays parked its `RQ_START_KM` from your ★ car, wherever you move or drive the car and wherever it crashes (until you drag the unit somewhere yourself)
+- hears a crash alert by itself, beeps, and shows how far and which way it is: **"CRASH NEARBY 1.2 km NE"**. The map shows its screen too, but it is answered only on the board
 - **ACCEPT** sends a signed "volunteer accepted" packet over LoRa; the crash box shows **"Help coming (N vol)"** and the unit's car drives to the crash on the map
+- **RESET** forgets every crash and parks the unit near your car again
 - **relays** alerts, reports, Accepts and confirmations once, with the hop limit, so an alert reaches units out of the box's range
 - **gateway:** if its car has mobile signal on the map (blue LED), it uploads what it carries to the ground station and rebroadcasts the station's signed confirmation over LoRa until the crash box hears it. Only that signed confirmation stops the box resending; an Accept only shows "help coming".
 

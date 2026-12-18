@@ -161,11 +161,11 @@ function drawPopups() {
       <div>${p.hops === 0 ? "📶 heard directly from the crashed car" : `📶 heard via ${p.hops} relay hop${p.hops > 1 ? "s" : ""}`}</div>
       <div>${p.relaying ? "📡 relaying automatically to vehicles further away" : "📡 relay: not needed / hop limit reached"}</div>
       <div>${p.carry === "uploaded" ? "✔ alert copy uploaded to the station" : p.carry === "carrying" ? (p.in_network ? "✉ uploading alert copy…" : "✉ carrying alert copy until mobile signal returns") : ""}</div>
-      ${p.state === "pending" ? `<div class="muted">Relaying happens automatically. Accept = you drive to help.</div>` : ""}</div>`;
-    const btns = p.state === "pending"
+      ${p.state === "pending" ? (p.board ? `<div class="muted">Real ESP32 unit: it beeps and shows this on its own screen. Press <b>ACCEPT</b> on its Wokwi board to help.</div>` : `<div class="muted">Relaying happens automatically. Accept = you drive to help.</div>`) : ""}</div>`;
+    const btns = p.state === "pending" && !p.board
       ? `<div class="btns"><button class="go" data-ans="${k}:1">Accept</button><button data-ans="${k}:0">Decline</button></div>`
       : `<div class="btns"><button data-dismiss="${k}">Close</button></div>`;
-    return `<div class="dev"><div class="hd"><span>resQbox volunteer unit</span><span>LoRa</span></div><div class="small" style="color:#c9d1d9">${esc(p.vehicle)}</div><div class="scr">${body}${relayInfo}</div>${btns}</div>`;
+    return `<div class="dev"><div class="hd"><span>resQbox volunteer unit${p.board ? " (Wokwi)" : ""}</span><span>LoRa</span></div><div class="small" style="color:#c9d1d9">${esc(p.vehicle)}</div><div class="scr">${body}${relayInfo}</div>${btns}</div>`;
   }).join("");
   setHTML(box, html);
 }

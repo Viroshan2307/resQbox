@@ -62,5 +62,6 @@
 #define PIN_LED_ALERT       32       // red: a crash nearby
 #define PIN_LED_GATEWAY     33       // blue: this unit has mobile network (uploads for others)
 #define PIN_BTN_ACCEPT      4        // green ACCEPT button
+#define PIN_BTN_RESET       27       // grey RESET button: forget all crashes, start again
 
 #endif

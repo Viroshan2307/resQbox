@@ -80,5 +80,6 @@
 #define PIN_LED_GREEN       25
 #define PIN_BTN_CANCEL      4        // to GND, internal pull-up
 #define PIN_BTN_SOS         13       // to GND, internal pull-up
+#define PIN_BTN_RESET       27       // to GND: start again (box re-armed, live map reset)
 
 #endif

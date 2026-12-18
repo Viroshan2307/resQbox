@@ -242,7 +242,7 @@ struct Button {
         return r;
     }
 };
-static Button btn_cancel(PIN_BTN_CANCEL), btn_sos(PIN_BTN_SOS);
+static Button btn_cancel(PIN_BTN_CANCEL), btn_sos(PIN_BTN_SOS), btn_reset(PIN_BTN_RESET);
 
 // ------------------------------------------------------------------ outputs
 static void leds_and_buzzer(double t) {
@@ -341,7 +341,7 @@ void setup() {
     delay(100);
     Serial.println("\nresQbox black box firmware (ESP32)");
     pinMode(PIN_LED_RED, OUTPUT); pinMode(PIN_LED_AMBER, OUTPUT); pinMode(PIN_LED_GREEN, OUTPUT);
-    pinMode(PIN_BTN_CANCEL, INPUT_PULLUP); pinMode(PIN_BTN_SOS, INPUT_PULLUP);
+    pinMode(PIN_BTN_CANCEL, INPUT_PULLUP); pinMode(PIN_BTN_SOS, INPUT_PULLUP); pinMode(PIN_BTN_RESET, INPUT_PULLUP);
     pinMode(PIN_BUZZER, OUTPUT);
     make_demo_key(RQ_DEVICE_ID);
     if (RQ_SEVERE_G > 0) det.cfg.severe_impact_g = RQ_SEVERE_G;
@@ -430,6 +430,16 @@ void loop() {
     } else if ((state == CONFIRMED || state == BEACON) && c == 1) {
         Serial.println("[box] reset by CANCEL: armed again");
         det.reset();
+        enter(ARMED);
+    }
+
+    // RESET: whatever the box is doing, stop and arm again; the live map starts again too
+    if (btn_reset.update(t, 0) == 1) {
+        Serial.println("[box] RESET pressed: stopped, armed again (the live map is reset too)");
+        for (int i = 0; i < n_radios; i++) radios[i]->note("reset");
+        det.reset();
+        volunteer_coming = false; n_volunteers = 0; retries = 0;
+        if (last_g >= det.cfg.impact_g) need_release = true;
         enter(ARMED);
     }
 
