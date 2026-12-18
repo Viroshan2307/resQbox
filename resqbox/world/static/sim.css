@@ -31,6 +31,7 @@ h3 { margin:0; font-size:15px; }
 @keyframes glow { 50% { box-shadow:0 0 18px rgba(248,81,73,.6); } }
 /* vehicles */
 .veh { width:30px; height:30px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:17px; background:#1d2a3a; border:2px solid var(--blue); box-shadow:0 1px 6px rgba(0,0,0,.6); }
+.veh.board { border-color:#3fb950; box-shadow:0 0 0 3px rgba(63,185,80,.35), 0 1px 6px rgba(0,0,0,.6); }
 .veh.user { background:#3a2a12; border-color:var(--orange); width:36px; height:36px; font-size:20px; }
 .veh.crashed { background:#5c1013; border-color:var(--red); animation:pulse 1.4s infinite; }
 .veh.responding, .veh.on_scene { border-color:var(--green); background:#12361f; }

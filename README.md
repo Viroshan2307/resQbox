@@ -13,7 +13,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![LoRa](https://img.shields.io/badge/LoRa-865--867%20MHz-6e40c9?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-135%20passing-2ea043?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-142%20passing-2ea043?style=flat-square)
 ![Status](https://img.shields.io/badge/stage-software%20prototype-orange?style=flat-square)
 
 [Live demo](https://resqbox-yt5s.onrender.com/?room=wokwi) ·
@@ -181,6 +181,7 @@ resQbox/
 │   └── demo.py              ▶ python -m resqbox.demo  (scripted stories)
 ├── firmware/
 │   ├── wokwi/                       ESP32 black box firmware + Wokwi project (wiring, GPS stand-in chip)
+│   ├── wokwi-volunteer/             ESP32 volunteer unit firmware + Wokwi project (Accept, relay, gateway)
 │   ├── include/resqbox_protocol.h   Packet format in C for the ESP32
 │   ├── platformio.ini               Build the same firmware for the real board
 │   └── test/                        C tests: packets vs Python vectors, detector vs Python
@@ -368,6 +369,29 @@ In the Wokwi build one hit of 2 g or more is enough (`RQ_SEVERE_G` in `config.h`
 
 ---
 
+### Several boards: the crash box and volunteer units on one LoRa "air"
+
+Wokwi has no LoRa part, so the firmware's LoRa radio talks to a **shared simulated air** on the live map instead (`RqAirRadio` in `radio_mqtt.h`). A board's transmission goes out at **its car's position on the map** and is heard by every board and every map vehicle within LoRa range (the map's terrain setting: 2, 5 or 10 km, with packet loss and the relay hop limit). The map's own cars relay, carry and upload exactly as before, so Wokwi boards and simulated cars work together. On the real boards, `RqLoRaRadio` (an SX1278 Ra-02 at 433 MHz) takes its place; the crash logic, packets and retries do not change.
+
+<p align="center"><img src="docs/images/wokwi-volunteer-wiring.png" alt="Wokwi wiring of the volunteer unit: ESP32, SSD1306 OLED, buzzer, red and blue LEDs, ACCEPT button" width="100%"></p>
+
+The **volunteer unit** (`firmware/wokwi-volunteer/`, ESP32 + OLED + buzzer + ACCEPT button + 2 LEDs):
+
+- hears a crash alert, beeps, and shows how far and which way it is: **"CRASH NEARBY 1.2 km NE"**
+- **ACCEPT** sends a signed "volunteer accepted" packet over LoRa; the crash box shows **"Help coming (N vol)"** and the unit's car drives to the crash on the map
+- **relays** alerts, reports, Accepts and confirmations once, with the hop limit, so an alert reaches units out of the box's range
+- **gateway:** if its car has mobile signal on the map (blue LED), it uploads what it carries to the ground station and rebroadcasts the station's signed confirmation over LoRa until the crash box hears it. Only that signed confirmation stops the box resending; an Accept only shows "help coming".
+
+**Run 1 crash box + 3 volunteers** (each in its own browser tab):
+
+1. Open the live map: **[resqbox-yt5s.onrender.com/?room=wokwi](https://resqbox-yt5s.onrender.com/?room=wokwi)**.
+2. Tab 1: the crash box, as above (our project, or the 12 files of `firmware/wokwi/`). Put your ★ car in a red no-network zone.
+3. Tabs 2, 3, 4: a new ESP32 project each, with the 8 files of `firmware/wokwi-volunteer/`. In each tab's `config.h` set **`RQ_START_KM`** to **1.0**, **4.0** and **8.0**, then press ▶. Each unit appears on the map as a car with a **green ring** and its own LoRa circle, that far from your car, named after the id on its screen (e.g. `Volunteer unit 5E3A91C4`). Drag it anywhere.
+4. Crash the box (accelX to −2 g, or click SOS). After the 15 s countdown: the 1 km unit beeps with the distance and direction; the 8 km unit hears it only through a relay (5 km range); a unit with signal uploads it (blue LED).
+5. Press **ACCEPT** on a unit: the box shows "Help coming", and the unit's car drives to the crash. When the station's confirmation comes back over LoRa, the box turns green.
+
+Everything is checked by tests: the units, the crash box and the map's cars hear each other only within range, an Accept must carry the unit's own tag, and the box is confirmed only when a radio actually delivers the confirmation (`tests/test_world_api.py`, `tests/test_firmware.py`).
+
 ## 🔧 Building the hardware
 
 The software was built first so the hardware build only has to swap the simulated parts for real ones. The detection code and packet format are written to move to the ESP32 unchanged (the C packet code is already tested byte for byte against Python).
@@ -376,7 +400,9 @@ The software was built first so the hardware build only has to swap the simulate
 
 | Part | Qty | Purpose | Approx. cost |
 |---|---|---|---|
-| ESP32 LoRa board with OLED, **868 MHz** (e.g. Heltec WiFi LoRa 32 V3) | 3 | Black box, volunteer vehicle, ground gateway | ₹1,800 – 2,500 each |
+| ESP32 WROOM-32 DevKit | 3 | Black box, volunteer unit, gateway unit | ₹350 – 500 each |
+| SX1278 **Ra-02** LoRa module, **433 MHz**, with spring or SMA antenna | 3 | LoRa radio for each board | ₹450 – 700 each |
+| SSD1306 0.96" OLED (I2C) | 3 | Screens | ₹200 each |
 | MPU6050 accelerometer + gyroscope (set to ±16 g) | 1–2 | Impact and rollover | ₹150 |
 | NEO-6M / NEO-M8N GPS module | 1–2 | Location and speed | ₹350 – 800 |
 | Buzzer, push buttons, red / amber / green LEDs | set | Cancel window, SOS, status | ₹100 |
@@ -385,19 +411,21 @@ The software was built first so the hardware build only has to swap the simulate
 | Breadboard, jumper wires | set | Prototyping | ₹200 |
 | Toy car / RC car | 1 | Crash and rollover tests | ₹300 – 600 |
 
-> ⚠️ **Use the 865–867 MHz band in India.** Buy 868 MHz boards, not 433 MHz or 915 MHz.
+> ⚠️ **Frequency in India:** 433.05–434.79 MHz and 865–867 MHz are both licence-free for low-power devices. We use **433 MHz Ra-02** modules (what the local shop stocks); keep the transmit power within the legal limit. Never use 915 MHz. The firmware also supports SX1276 (868 MHz) and SX1262 boards: change `RQ_LORA_CHIP` in `config.h`.
 
 ### Wiring the black box (proposed)
 
 <p align="center"><img src="docs/images/wiring.png" alt="Black box wiring: MPU6050, GPS, battery, buzzer, cancel button and LEDs on a Heltec WiFi LoRa 32 V3" width="100%"></p>
 
-<sub>Pins are a starting plan. Check them against the pinout of the exact board you buy before soldering. The diagrams are drawn from <code>docs/diagrams/diagrams.html</code>.</sub>
+**Ra-02 to ESP32 WROOM (all 3 boards):** NSS → GPIO5, SCK → 18, MISO → 19, MOSI → 23, RST → 14, DIO0 → 26, 3.3 V and GND (3.3 V only: the Ra-02 is not 5 V tolerant). Always fit the antenna before powering the module. The other pins stay as in Wokwi (MPU6050 + OLED on 21/22, GPS on 16/17, buzzer 2, LEDs 32/33/25, CANCEL 4, SOS 13).
+
+<sub>The picture above shows the earlier Heltec plan; the pin list here is current. Pins are a starting plan. Check them against the pinout of the exact board you buy before soldering. The diagrams are drawn from <code>docs/diagrams/diagrams.html</code>.</sub>
 
 ### Firmware plan
 
 - **Toolchain:** PlatformIO + Arduino-ESP32.
 - **Libraries:** RadioLib (LoRa), TinyGPSPlus (GPS), an MPU6050 library, mbedTLS (HMAC-SHA256, built into the ESP32 SDK).
-- **Port:** ✅ done. `resqbox/detection.py` → `firmware/wokwi/detector.h` (C++, checked against Python), packet code `resqbox_protocol.h` as is. The full firmware already runs in Wokwi (above) and compiles for the ESP32 with Wi-Fi or LoRa (SX1262 / SX1276).
+- **Port:** ✅ done. `resqbox/detection.py` → `firmware/wokwi/detector.h` (C++, checked against Python), packet code `resqbox_protocol.h` as is. The full firmware already runs in Wokwi (above) and compiles for the ESP32 with Wi-Fi or LoRa (SX1278 Ra-02, SX1276, SX1262). The volunteer unit firmware (`firmware/wokwi-volunteer/`) compiles for Wokwi and for the real Ra-02 + GPS build.
 - **Radio:** SF9–SF10, 125 kHz on the road for range; SF7 on the bench for speed. A 30-byte alert takes well under half a second on air at SF9.
 - **Satellite:** simulated by the ground gateway until a licensed satellite IoT service is chosen (satellite devices need DoT permission in India).
 
@@ -408,7 +436,7 @@ The software was built first so the hardware build only has to swap the simulate
 | 0 | Order parts, set up PlatformIO, team roles |
 | 1 | ✅ Software prototype: detection, packets, simulated links, ground station, simulation |
 | 2 | Sensors on the bench: read MPU6050 + GPS, run detection on the ESP32 |
-| 3 | Two boards talking over LoRa: alert, Accept, acknowledgement |
+| 3 | ✅ in Wokwi (several boards on the shared air). Real: two boards talking over LoRa: alert, Accept, acknowledgement |
 | 4 | Full loop: box → LoRa → gateway → ground station → confirmation; toy-car crash tests |
 | 5 | Range and reliability tests: distance, terrain, night, rain, packet loss |
 | 6 | Enclosure, battery backup, power-loss test |

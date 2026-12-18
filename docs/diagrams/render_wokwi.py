@@ -18,14 +18,20 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
-DIAGRAM = ROOT / "firmware" / "wokwi" / "diagram.json"
-OUT = ROOT / "docs" / "images" / "wokwi-wiring.png"
+UNITS = {   # --unit: (diagram, output image, title)
+    "box": (ROOT / "firmware" / "wokwi" / "diagram.json", ROOT / "docs" / "images" / "wokwi-wiring.png",
+            "black box in Wokwi: wiring"),
+    "volunteer": (ROOT / "firmware" / "wokwi-volunteer" / "diagram.json",
+                  ROOT / "docs" / "images" / "wokwi-volunteer-wiring.png", "volunteer unit in Wokwi: wiring"),
+}
+DIAGRAM, OUT, TITLE = UNITS["box"]
 MM = 3.7795  # px per mm, as in the Wokwi part artwork
 
 NAMES = {"esp": "ESP32 DevKit", "imu1": "MPU6050 (motion)", "oled1": "SSD1306 OLED", "gps1": "GPS (NEO-6M stand-in)",
          "bz1": "Buzzer", "led1": "", "led2": "", "led3": "", "btn1": "", "btn2": "", "r1": "", "r2": "", "r3": ""}
 ROW_NAMES = {"led1": "Red LED (alert)", "led2": "Amber LED (helper coming)", "led3": "Green LED (confirmed)",
              "btn1": "CANCEL button", "btn2": "SOS button"}
+ROW_NAMES_VOL = {"led1": "Red LED (crash nearby)", "led2": "Blue LED (gateway: has network)", "btn1": "ACCEPT button"}
 PIN_LABEL = {"esp": lambda p: ("GPIO" + p) if p.isdigit() else p}
 
 
@@ -72,8 +78,8 @@ table{{position:absolute;right:26px;top:90px;border-collapse:collapse;font-size:
  box-shadow:0 1px 4px #0002}} td,th{{padding:4px 10px;border-bottom:1px solid #eaecef;text-align:left}} th{{background:#0f1420;color:#fff}}
 .sw{{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:middle}}
 </style></head><body><div id="fig">
-<h2><b>resQbox</b> black box in Wokwi: wiring</h2>
-<div class="sub">Same pins as the real ESP32 board. Drawn from firmware/wokwi/diagram.json</div>
+<h2><b>resQbox</b> {TITLE}</h2>
+<div class="sub">Same pins as the real ESP32 board. Drawn from {DIAGRAM.relative_to(ROOT).as_posix()}</div>
 <div id="stage">{''.join(parts_html)}<svg id="wires" width="10" height="10"></svg></div>
 <table id="tbl"><tr><th>Part pin</th><th>ESP32 pin</th></tr></table>
 </div><script>
@@ -136,7 +142,12 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--elements", required=True)
     ap.add_argument("--boards", required=True, type=Path)
+    ap.add_argument("--unit", choices=sorted(UNITS), default="box")
     a = ap.parse_args()
+    global DIAGRAM, OUT, TITLE, ROW_NAMES
+    DIAGRAM, OUT, TITLE = UNITS[a.unit]
+    if a.unit == "volunteer":
+        ROW_NAMES = ROW_NAMES_VOL
     html = build_html(json.loads(DIAGRAM.read_text()), Path(a.elements).resolve().as_uri(), a.boards)
     tmp = Path(__file__).with_name("_wokwi_wiring.html")
     tmp.write_text(html)

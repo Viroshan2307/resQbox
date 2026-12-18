@@ -69,6 +69,8 @@ ROADS_CACHE = Path(__file__).parent / "roads_cache.json"
 # map. Demo keys (protocol.demo_key), same as every other prototype device.
 HW_DEVICES = {0xB0C5F001: "Wokwi black box (ESP32 firmware)"}
 HW_CRASH_TYPE = "hardware"
+BOARD_FIRST, BOARD_LAST = 0x5E000000, 0x5EFFFFFF   # ids of firmware volunteer units (Wokwi / ESP32)
+MAX_BOARDS = 8
 HW_LINK_S = 10.0          # the box counts as fitted in your car while it read the map GPS this recently
 
 
@@ -93,6 +95,7 @@ class Vehicle:
     relayed: dict = field(default_factory=dict)        # message key -> last relay time
     relays_done: int = 0
     held: bool = False              # user parked it here with "Hold my car" (it stays put)
+    board: bool = False             # a real firmware volunteer unit (Wokwi / ESP32) on the shared air
 
 
 @dataclass
@@ -182,6 +185,8 @@ class World:
         self.sat = SatChannel(loss=0.1, delay_min=3.0, delay_max=8.0, rng=random.Random(seed))
         self.sat_stats = {"up_sent": 0, "up_lost": 0, "down_sent": 0, "down_lost": 0, "waited_for_pass": 0}
         self.hw_push = None           # callable(raw ack): delivers a confirmation to a real firmware box
+        self.air_push = None          # callable(node id or None for the crash box, text): the shared air
+        self.hw_air = False           # the crash box has its own LoRa radio on the air (newer firmware)
         self.hw_gps_t = None          # when the box last read its GPS from your car (None = never)
         self.road_source = "approximate (offline)"
         pts = routes
@@ -226,7 +231,7 @@ class World:
     def set_vehicle_count(self, n: int):
         """Number of vehicles other than the user's car (minimum 2)."""
         n = max(2, min(int(n), 30))
-        others = [v for v in self.vehicles.values() if not v.is_user]
+        others = [v for v in self.vehicles.values() if not v.is_user and not v.board]
         while len(others) < n:
             others.append(self.add_random_vehicle())
         removable = [v for v in reversed(others) if v.state == "driving" and not v.carry]
@@ -609,6 +614,12 @@ class World:
         v = self.vehicles.get(vid)
         if v is None:
             return
+        if v.board:                 # a real volunteer unit: its own firmware decides (relay, Accept, upload)
+            if self.air_push:
+                self.air_push(v.id, f"rx {hops} {raw.hex()}")
+            return
+        if v.is_user and self.hw_air and self.air_push:
+            self.air_push(None, f"rx {hops} {raw.hex()}")     # the real box in your car hears it too
         self._maybe_relay(v, raw, hops)
         ptype, dev, msg, _ = peek_header(raw)
         if ptype in (PacketType.ALERT, PacketType.REPORT):
@@ -676,6 +687,8 @@ class World:
     # ------------------------------------------------------------ store and forward
     def _carriers_tick(self):
         for v in self.vehicles.values():
+            if v.board:
+                continue            # firmware units carry, upload and rebroadcast by themselves
             if v.in_network and v.state != "crashed":
                 for key, packets in v.carry.items():
                     for raw in sorted(packets, key=lambda p: p[0]):
@@ -712,7 +725,10 @@ class World:
                 if s3 is not None and s3.uploaded_by is None:
                     s3.uploaded_by = v.name
                     self._blog(s3, f"Alert uploaded to the ground station over mobile network by {v.name}")
-                if (d2, m2) not in v.confirmations:
+                if v.board:
+                    if self.air_push:
+                        self.air_push(v.id, f"ack {ack.hex()}")     # the unit rebroadcasts it over LoRa itself
+                elif (d2, m2) not in v.confirmations:
                     v.confirmations[(d2, m2)] = (ack, self.t + CONFIRM_REPEAT_FOR_S, self.t)
                     self._feed("relay", f"{v.name} got the station's confirmation and broadcasts it over LoRa")
 
@@ -743,8 +759,8 @@ class World:
             return
         s.state, s.t_confirmed, s.eta_min = "confirmed", self.t, ack.eta_min
         s.ack_raw = raw
-        if s.hardware and self.hw_push:
-            self.hw_push(raw)       # tell the real ESP32 (MQTT): green LED, ETA
+        if s.hardware and self.hw_push and not (self.hw_air and via == "LoRa"):
+            self.hw_push(raw)       # satellite / mobile downlink to the real ESP32 (its LoRa hears LoRa itself)
         s.confirmed_via = "satellite" if via == "satellite" else (
             "mobile network" if via == "mobile network" else (
                 f"LoRa relay (uploaded by {s.uploaded_by})" if s.uploaded_by else "LoRa relay"))
@@ -754,7 +770,7 @@ class World:
                               f"({s.confirmed_via}), {self.t - s.t_crash:.0f} s after the crash")
 
     # ------------------------------------------------------------ real firmware (Wokwi / ESP32)
-    def hardware_uplink(self, raw: bytes, via: str = "HTTPS") -> dict:
+    def hardware_uplink(self, raw: bytes, via: str = "HTTPS", lora: bool = True) -> dict:
         """A packet from a black box running the real firmware (Wokwi / ESP32).
 
         The box sits in YOUR car (★). Its exact signed bytes are put on the simulated air at
@@ -764,7 +780,9 @@ class World:
         arrival. The real box learns it is confirmed only when the simulated confirmation
         reaches the car (satellite downlink or a LoRa relay): pushed at once over MQTT
         (hw_push), or in the reply to its next resend.
-        `via` is how the bytes reached this server (MQTT / HTTPS), not a radio path."""
+        `via` is how the bytes reached this server (MQTT / HTTPS), not a radio path.
+        lora=False: the box has its own LoRa radio on the shared air (hardware_air_tx), so this
+        uplink stands for its satellite / mobile modem only."""
         path = f"wifi:Wokwi box ({via})"
         try:
             ptype, dev, msg, _ = peek_header(raw)
@@ -791,16 +809,16 @@ class World:
             s.peak_g, s.tilt, s.detect_ms = pkt.peak_g, pkt.tilt_deg, pkt.detect_ms
             s.speed_before = pkt.speed_before_kmh
         if s.state == "sending":
-            self._hw_transmit(s, raw, ptype)
+            self._hw_transmit(s, raw, ptype, lora)
         res = {"ok": True, "session_id": s.id, "state": s.state,
                "path": "mobile network" if s.in_network else "satellite + LoRa"}
         if s.state == "confirmed" and s.ack_raw:
             res["ack_hex"] = s.ack_raw.hex()
         return res
 
-    def _hw_transmit(self, s: Session, raw: bytes, ptype: PacketType):
+    def _hw_transmit(self, s: Session, raw: bytes, ptype: PacketType, lora: bool = True):
         """Same radio paths as _transmit(), for one packet the real box sent."""
-        heard = 0 if s.lora_off else self._lora_broadcast(s.lat, s.lon, [raw], exclude=s.vehicle_id)
+        heard = 0 if (s.lora_off or not lora) else self._lora_broadcast(s.lat, s.lon, [raw], exclude=s.vehicle_id)
         if s.in_network:
             self._at(CELL_LATENCY_S, "station_rx", raw=raw, path="mobile network")
             fate, via = "sent over mobile network", "mobile network"
@@ -821,8 +839,122 @@ class World:
             s.tx_log.append((self.t, s.retries, "mobile network" if s.in_network else "satellite", fate))
             del s.tx_log[:-12]
             tag = "Alert sent" if s.retries == 0 else f"Resend #{s.retries}"
-            lora = "LoRa OFF" if s.lora_off else f"LoRa heard directly by {heard} vehicle(s)"
-            self._blog(s, f"{tag} by the ESP32: {lora}; {via} ({fate})")
+            lora_txt = ("LoRa OFF" if s.lora_off else "LoRa: from the ESP32's own radio" if not lora
+                        else f"LoRa heard directly by {heard} vehicle(s)")
+            self._blog(s, f"{tag} by the ESP32: {lora_txt}; {via} ({fate})")
+
+
+    # ------------------------------------------------------------ the shared air (real firmware radios)
+    # Firmware units (the Wokwi crash box's LoRa and Wokwi volunteer units, later real ESP32 boards)
+    # transmit onto the SAME simulated LoRa channel as the map's vehicles: range by terrain, loss,
+    # hop count, relays. What a unit hears is sent down to it ("rx"); its firmware decides the rest.
+    def hardware_air_tx(self, raw: bytes, hops: int = 0) -> bool:
+        """The crash box's own LoRa radio transmitted these bytes (from your ★ car)."""
+        v = self._user_car()
+        if v is None:
+            return False
+        try:
+            ptype, dev, msg, _ = peek_header(raw)
+        except Exception:
+            return False
+        s = next((x for x in self.sessions.values() if x.hardware and x.device == dev and x.msg_id == msg), None)
+        if s is not None and s.lora_off:
+            return False                       # "LoRa off" on the map: the box's radio is dead
+        heard = self._lora_broadcast(v.lat, v.lon, [raw], exclude=v.id, hops=max(0, int(hops)))
+        if s is not None and ptype is PacketType.ALERT:
+            self._blog(s, f"ESP32 LoRa radio: heard directly by {heard} vehicle(s) within {self.lora_range_km:g} km")
+        return True
+
+    def board_id_ok(self, node: int) -> bool:
+        return BOARD_FIRST <= node <= BOARD_LAST
+
+    def add_board(self, node: int, km: float = 1.0) -> Vehicle | None:
+        """A firmware volunteer unit joins: a parked car on a road about `km` (straight line)
+        from your ★ car. Drag it or press Drive like any vehicle."""
+        if not self.board_id_ok(node):
+            return None
+        if node in self.vehicles:
+            return self.vehicles[node]
+        if sum(1 for x in self.vehicles.values() if x.board) >= MAX_BOARDS:
+            return None
+        me = self._user_car()
+        pos = self._road_point_at_distance(me.lat, me.lon, km) if me else Pos(next(iter(self.net.routes)), 0.5)
+        v = self.add_vehicle(node, f"Volunteer unit {node:08X}", "car", pos, 1, 0.0)   # the id on its screen
+        v.board, v.held = True, True
+        self._update_vehicle_geo()
+        self._feed("volunteer", f"{v.name} (real ESP32 firmware) joined {distance_km(me.lat, me.lon, v.lat, v.lon):.1f} km "
+                                f"from your car" if me else f"{v.name} (real ESP32 firmware) joined")
+        return v
+
+    def _road_point_at_distance(self, lat, lon, km) -> Pos:
+        best, err = None, 1e9
+        for rid, r in self.net.routes.items():
+            steps = max(2, int(r.length / 0.05))
+            for i in range(steps + 1):
+                sp = r.length * i / steps
+                la, lo = r.point_at(sp)
+                e = abs(distance_km(lat, lon, la, lo) - km)
+                if e < err:
+                    best, err = Pos(rid, sp), e
+        return best
+
+    def board_gone(self, node: int):
+        v = self.vehicles.get(node)
+        if v is not None and v.board:
+            del self.vehicles[node]
+            for k in [k for k in self.popups if k[0] == node]:
+                del self.popups[k]
+            self._feed("volunteer", f"{v.name} left (its Wokwi simulation stopped)")
+
+    def board_position(self, node: int, lat: float, lon: float):
+        """A real unit with its own GPS (not Wokwi) reports where it is."""
+        v = self.vehicles.get(node)
+        if v is not None and v.board and v.state == "driving":
+            v.pos = self.net.locate(lat, lon)
+            self._update_vehicle_geo()
+
+    def board_gps(self, node: int):
+        """What a Wokwi unit's GPS reads, plus what the world tells its radio:
+        (lat, lon, km/h, has mobile network, LoRa range km, max hops)."""
+        v = self.vehicles.get(node)
+        if v is None or not v.board:
+            return None
+        moving = v.state in ("driving", "responding") and not (v.held and v.state == "driving")
+        return (v.lat, v.lon, v.speed_kmh if moving else 0.0, int(v.in_network), self.lora_range_km, self.max_hops)
+
+    def board_tx(self, node: int, raw: bytes, hops: int = 0) -> bool:
+        """A unit's LoRa radio transmitted (its own Accept, or a relay of what it heard)."""
+        v = self.vehicles.get(node)
+        if v is None or not v.board:
+            return False
+        try:
+            ptype, dev, msg, _ = peek_header(raw)
+            pkt = decode(raw, None)
+        except Exception:
+            return False
+        if ptype is PacketType.ACK and dev == node and pkt.status == AckStatus.VOLUNTEER_ACCEPTED:
+            try:
+                decode(raw, demo_key(node))    # its own Accept must carry its own tag
+            except IntegrityError:
+                return False
+            s = self._session_by(pkt.responder_id, msg)
+            if s is not None and v.state == "driving":
+                km, segs = self.net.path(v.pos, s.pos)
+                v.state, v.path, v.held = "responding", segs, False
+                v.speed_kmh = max(v.speed_kmh, 35.0)
+                self._feed("volunteer", f"{v.name} ACCEPTED on its button: driving {km:.1f} km to the crash")
+            if s is not None and (node, s.id) in self.popups:
+                self.popups[(node, s.id)].state = "accepted"
+        self._lora_broadcast(v.lat, v.lon, [raw], exclude=node, hops=max(0, int(hops)))
+        return True
+
+    def board_upload(self, node: int, raw: bytes) -> bool:
+        """A unit with mobile signal uploads what it carries to the ground station (gateway)."""
+        v = self.vehicles.get(node)
+        if v is None or not v.board or not v.in_network:
+            return False
+        self._at(UPLOAD_LATENCY_S, "station_rx", raw=raw, path=f"relay:{v.name}", carrier=v.id)
+        return True
 
     # ------------------------------------------------------------ the Wokwi box lives in your ★ car
     # The MAP is the world. Your ★ car is placed, held and driven on the map as usual, and the box
@@ -1030,7 +1162,7 @@ class World:
             "t": self.t, "speedup": self.speedup,
             "user_in_network": user.in_network if user else True,
             "vehicles": [{"id": v.id, "name": v.name, "kind": v.kind, "lat": v.lat, "lon": v.lon,
-                          "heading": v.heading, "state": v.state, "in_network": v.in_network, "is_user": v.is_user,
+                          "heading": v.heading, "state": v.state, "in_network": v.in_network, "is_user": v.is_user, "board": v.board,
                           "speed": v.speed_kmh, "held": v.held, "carrying": len(v.carry), "relaying": len(v.confirmations)}
                          for v in self.vehicles.values()],
             "sessions": [{**{k: getattr(s, k) for k in (

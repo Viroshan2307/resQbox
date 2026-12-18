@@ -1,6 +1,7 @@
 /*
- * LoRa radio for the real board (ESP32 + SX1262 or SX1276, 868 MHz module tuned
- * to the India licence-free band 865-867 MHz; pick the chip in config.h). Not used in Wokwi, which has no LoRa.
+ * LoRa radio for the real board. Default: ESP32 WROOM + SX1278 "Ra-02" module at 433 MHz
+ * (RQ_LORA_CHIP 1278). Also SX1276 (1276, 868 MHz boards) and SX1262 (1262, Heltec V3).
+ * Not used in Wokwi, which has no LoRa part: there RqAirRadio (radio_mqtt.h) stands in.
  * Needs the RadioLib library (tested to compile with RadioLib 7.1.2). Packets are the same signed bytes as over Wi-Fi;
  * volunteer units and the LoRa gateway hear them, and the station's signed
  * confirmation comes back over the air (relayed by a volunteer or the gateway).
@@ -24,7 +25,7 @@ class RqLoRaRadio : public RqRadio {
 public:
 #if RQ_LORA_CHIP == 1262
     RqLoRaRadio() : mod(RQ_LORA_PIN_CS, RQ_LORA_PIN_IRQ, RQ_LORA_PIN_RST, RQ_LORA_PIN_BUSY), lora(&mod) {}
-#else
+#else   // SX1276 / SX1278: DIO0 is the packet interrupt
     RqLoRaRadio() : mod(RQ_LORA_PIN_CS, RQ_LORA_PIN_IRQ, RQ_LORA_PIN_RST, RADIOLIB_NC), lora(&mod) {}
 #endif
 
@@ -45,10 +46,12 @@ public:
 
     // Prototype: transmit inline (an alert is ~0.2 s on air at SF9), then listen again.
     // Frame = 1 hop-count byte (outside the signed packet, so relays can count hops) + packet.
-    bool send(const uint8_t *pkt, size_t len) override {
+    bool send(const uint8_t *pkt, size_t len) override { return send_hops(pkt, len, 0); }
+
+    bool send_hops(const uint8_t *pkt, size_t len, uint8_t hops) override {
         if (len + 1 > RQ_MAX_FRAME) return false;
         uint8_t frame[RQ_MAX_FRAME];
-        frame[0] = 0;
+        frame[0] = hops;
         memcpy(frame + 1, pkt, len);
         int st = lora.transmit(frame, len + 1);
         lora.startReceive();
@@ -62,9 +65,12 @@ public:
         uint8_t frame[RQ_MAX_FRAME];
         if (n < 2 || n > RQ_MAX_FRAME || lora.readData(frame, n) != RADIOLIB_ERR_NONE) { lora.startReceive(); return 0; }
         lora.startReceive();
+        hops_ = frame[0];
         memcpy(out, frame + 1, n - 1);
         return n - 1;
     }
+
+    uint8_t last_hops() const override { return hops_; }
 
     const char *status() const override { return stat; }
 
@@ -72,10 +78,13 @@ private:
     Module mod;
 #if RQ_LORA_CHIP == 1262
     SX1262 lora;
-#else
+#elif RQ_LORA_CHIP == 1276
     SX1276 lora;
+#else
+    SX1278 lora;
 #endif
     char stat[24] = "LoRa off";
+    uint8_t hops_ = 0;
 };
 
 #endif

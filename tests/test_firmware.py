@@ -67,3 +67,33 @@ def test_wokwi_diagram_wiring_matches_config():
     chip = json.loads((FW / "wokwi" / "gps-sim.chip.json").read_text())
     assert {"chip-gps-sim"} <= {p["type"] for p in d["parts"]}
     assert [c["id"] for c in chip["controls"]] == ["speed", "fix"]
+
+
+def test_volunteer_unit_shares_the_box_radio_code():
+    """The volunteer unit's Wokwi project needs its own copies; they must stay the same files."""
+    for name in ("radio.h", "radio_mqtt.h", "radio_lora.h", "resqbox_protocol.h"):
+        assert (FW / "wokwi-volunteer" / name).read_bytes() == (FW / "wokwi" / name).read_bytes(), \
+            f"copy firmware/wokwi/{name} into firmware/wokwi-volunteer/"
+
+
+def test_volunteer_diagram_wiring_matches_config():
+    d = json.loads((FW / "wokwi-volunteer" / "diagram.json").read_text())
+    ids = {p["id"] for p in d["parts"]}
+    conns = {(a, b) for a, b, *_ in d["connections"]} | {(b, a) for a, b, *_ in d["connections"]}
+    for a, b, *_ in d["connections"]:
+        for ref in (a, b):
+            assert ref.startswith("$") or ref.split(":")[0] in ids, ref
+    cfg = (FW / "wokwi-volunteer" / "config.h").read_text()
+    pin = lambda name: cfg.split(f"#define {name}")[1].split()[0]
+    for part_pin, define in [("oled1:SDA", "PIN_I2C_SDA"), ("oled1:SCL", "PIN_I2C_SCL"), ("bz1:2", "PIN_BUZZER"),
+                             ("btn1:1.l", "PIN_BTN_ACCEPT"), ("r1:2", "PIN_LED_ALERT"), ("r2:2", "PIN_LED_GATEWAY")]:
+        assert (part_pin, f"esp:{pin(define)}") in conns, f"{part_pin} should go to GPIO {pin(define)} ({define})"
+
+
+def test_volunteer_unit_timings_match_the_map_simulation():
+    from resqbox.world import engine
+    cfg = (FW / "wokwi-volunteer" / "config.h").read_text()
+    val = lambda name: float(cfg.split(f"#define {name}")[1].split()[0])
+    assert val("RQ_RELAY_HOLDOFF_S") == engine.RELAY_HOLDOFF_S
+    assert val("RQ_CONFIRM_REPEAT_S") == engine.CONFIRM_REPEAT_S
+    assert val("RQ_CONFIRM_FOR_S") == engine.CONFIRM_REPEAT_FOR_S

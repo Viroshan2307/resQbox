@@ -1,8 +1,12 @@
 /*
  * Radio layer. The main sketch only sees RqRadio: queue a signed packet to
  * send, poll for packets that came back (station confirmations, volunteer
- * Accepts). Wi-Fi (Wokwi, bench) and LoRa (real board) implement it, so the
- * crash logic and packet format do not change when the radio does.
+ * Accepts). Implementations:
+ *   radio_mqtt.h  RqMqttUplink  satellite / mobile modem stand-in (Wokwi, over MQTT)
+ *                 RqAirRadio    LoRa on the simulated shared air (Wokwi, over MQTT)
+ *   radio_lora.h  RqLoRaRadio   real LoRa chip (SX1278 Ra-02 433 MHz, or SX1276 / SX1262)
+ *   radio_wifi.h  RqWifiUplink  HTTPS uplink (a real board on normal Wi-Fi)
+ * so the crash logic and packet format do not change when the radio does.
  */
 #ifndef RESQBOX_RADIO_H
 #define RESQBOX_RADIO_H
@@ -32,6 +36,11 @@ public:
     virtual size_t poll(uint8_t *out) = 0;
     // One-line status for the screen, e.g. "Wi-Fi ok" or "LoRa SF9".
     virtual const char *status() const = 0;
+    // LoRa-style frames carry a hop count outside the signed packet, so relays can count hops.
+    // A radio without hops (a modem uplink) only sends hop 0.
+    virtual bool send_hops(const uint8_t *pkt, size_t len, uint8_t hops) { return hops == 0 && send(pkt, len); }
+    // Hop count of the packet the last poll() returned.
+    virtual uint8_t last_hops() const { return 0; }
     // Short unsigned note for the live map: "hit" (impact felt, the car stops) or "armed".
     virtual void note(const char *what) { (void)what; }
     // Simulator only: a GPS fix taken from your car on the live map (the map is the world).

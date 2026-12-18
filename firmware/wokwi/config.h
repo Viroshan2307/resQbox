@@ -17,6 +17,9 @@
 // ground station over Wi-Fi. The real board turns LoRa on (needs RadioLib).
 #define RQ_USE_WIFI         1
 #define RQ_USE_LORA         0
+// Wokwi: the box's LoRa radio on the simulated shared air (volunteer units and the map's cars hear
+// it within LoRa range). Needs RQ_WIFI_VIA_MQTT 1. On the real board: 0, and RQ_USE_LORA 1.
+#define RQ_USE_AIR          1
 
 #define RQ_WIFI_SSID        "Wokwi-GUEST"          // Wokwi's simulated access point
 #define RQ_WIFI_PASS        ""
@@ -32,21 +35,21 @@
 // Simulation room to show the crash in: open RQ_SERVER + "/?room=" RQ_ROOM in a browser.
 #define RQ_ROOM             "wokwi"
 
-// LoRa, 868 MHz module tuned to the India licence-free band 865-867 MHz.
-// RQ_LORA_CHIP 1262 = SX1262 (Heltec WiFi LoRa 32 V3, the board in the parts list)
-// RQ_LORA_CHIP 1276 = SX1276 (Heltec V2, TTGO / LilyGO LoRa32). Pins below are for the Heltec V3:
-// check them against the pinout of the board you actually buy.
-#define RQ_LORA_CHIP        1262
-#define RQ_LORA_FREQ_MHZ    866.0
+// ---- LoRa (real board). Planned prototype: ESP32 WROOM-32 + SX1278 "Ra-02" module at 433 MHz
+// (India: 433.05-434.79 MHz is licence-free for low-power devices; keep the power at the legal limit).
+// RQ_LORA_CHIP 1278 = SX1278 Ra-02 (433 MHz), 1276 = SX1276 (868 MHz boards), 1262 = SX1262 (Heltec V3).
+// Ra-02 wiring to an ESP32 WROOM DevKit (VSPI): NSS 5, SCK 18, MISO 19, MOSI 23, RST 14, DIO0 26, 3.3 V, GND.
+#define RQ_LORA_CHIP        1278
+#define RQ_LORA_FREQ_MHZ    433.5
 #define RQ_LORA_SF          9
 #define RQ_LORA_BW_KHZ      125.0
-#define RQ_LORA_PIN_CS      8
-#define RQ_LORA_PIN_IRQ     14       // DIO1 on SX1262, DIO0 on SX1276
-#define RQ_LORA_PIN_RST     12
-#define RQ_LORA_PIN_BUSY    13       // SX1262 only
-#define RQ_LORA_PIN_SCK     9
-#define RQ_LORA_PIN_MISO    11
-#define RQ_LORA_PIN_MOSI    10
+#define RQ_LORA_PIN_CS      5
+#define RQ_LORA_PIN_IRQ     26       // DIO0 on SX1278 / SX1276, DIO1 on SX1262
+#define RQ_LORA_PIN_RST     14
+#define RQ_LORA_PIN_BUSY    -1       // SX1262 only
+#define RQ_LORA_PIN_SCK     18
+#define RQ_LORA_PIN_MISO    19
+#define RQ_LORA_PIN_MOSI    23
 
 // ---- detection --------------------------------------------------------------
 // 1 = bench profile (1.8 g impact, 4 km/h sudden stop): toy-car tests and Wokwi,
