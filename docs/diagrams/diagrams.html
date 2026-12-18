@@ -25,20 +25,20 @@ h2{margin:0 0 4px;font-size:26px;letter-spacing:.3px} h2 b{color:#ff5a5f} .sub{c
 
 <!-- 1 workflow -->
 <div class="fig" id="workflow">
-<h2>How <b>resQbox</b> works</h2><div class="sub">From crash to confirmed help, with no mobile signal and nobody able to make a call</div>
+<h2>How <b>resQbox</b> works</h2><div class="sub">From crash to confirmed help, even with no mobile signal and nobody able to make a call</div>
 <div class="row">
  <div class="step"><div class="n">1</div><div class="i">💥</div><div class="t">Detect</div><div class="d">Impact ≥4 g · rollover &gt;60° · sudden stop. 2-of-3 vote, or one hit ≥12 g</div></div><div class="arrow">›</div>
  <div class="step"><div class="n">2</div><div class="i">⏱️</div><div class="t">Confirm</div><div class="d">Buzzer + red LED. 15 s to press CANCEL, or SEND NOW</div></div><div class="arrow">›</div>
- <div class="step"><div class="n">3</div><div class="i">📡</div><div class="t">Alert</div><div class="d">30-byte signed alert on LoRa <i>and</i> satellite at once</div></div><div class="arrow">›</div>
- <div class="step"><div class="n">4</div><div class="i">🚌</div><div class="t">Spread</div><div class="d">Nearby vehicles relay it, carry a copy out, and can Accept to help</div></div><div class="arrow">›</div>
- <div class="step"><div class="n">5</div><div class="i">🏢</div><div class="t">Receive</div><div class="d">Ground station checks the signature and merges every copy</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">3</div><div class="i">📡</div><div class="t">Alert</div><div class="d">30-byte signed alert on LoRa, plus mobile network (~1 s) if there is signal, else satellite</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">4</div><div class="i">🚌</div><div class="t">Spread</div><div class="d">Volunteer units relay it (up to 4 hops), carry a copy out, and can Accept to help</div></div><div class="arrow">›</div>
+ <div class="step"><div class="n">5</div><div class="i">🏢</div><div class="t">Receive</div><div class="d">Ground station checks the signature and uses the first copy to arrive</div></div><div class="arrow">›</div>
  <div class="step"><div class="n">6</div><div class="i">🚑</div><div class="t">Dispatch</div><div class="d">112 · 108 · 1033, nearest ambulance, right hospital, volunteers</div></div><div class="arrow">›</div>
  <div class="step"><div class="n">7</div><div class="i">✅</div><div class="t">Confirm back</div><div class="d">Signed ACK stops the resends. Box shows "Help coming, ETA"</div></div>
 </div></div>
 
 <!-- 2 architecture -->
 <div class="fig" id="architecture">
-<h2><b>resQbox</b> system architecture</h2><div class="sub">Four layers: the black box in the vehicle, two independent radio paths, the ground station, and the existing emergency services</div>
+<h2><b>resQbox</b> system architecture</h2><div class="sub">Four layers: the black box in the vehicle, every radio path it can reach (fastest copy wins), the ground station, and the existing emergency services</div>
 <div class="row">
  <div class="col veh"><h3>🚗 Vehicle black box</h3>
   <div class="box"><span class="e">🧭</span><div>MPU6050<small>accelerometer + gyro, 100 Hz</small></div></div>
@@ -46,14 +46,16 @@ h2{margin:0 0 4px;font-size:26px;letter-spacing:.3px} h2 b{color:#ff5a5f} .sub{c
   <div class="box"><span class="e">🧠</span><div>ESP32 crash detection<small>2-of-3 vote, 15 s cancel</small></div></div>
   <div class="box"><span class="e">🔔</span><div>Buzzer · LEDs · buttons<small>CANCEL · SOS</small></div></div>
   <div class="box"><span class="e">🔐</span><div>Packet + HMAC tag<small>30 B alert · 33 B report</small></div></div>
-  <div class="box"><span class="e">🔋</span><div>Backup battery</div></div></div>
- <div class="link"><span class="a">⇄</span>LoRa<br>865–867 MHz<span class="a">⇄</span>satellite</div>
+  <div class="box"><span class="e">📻</span><div>SX1278 LoRa radio<small>Ra-02, 433 MHz</small></div></div>
+  <div class="box"><span class="e">🔋</span><div>Backup battery<small>18650 + TP4056</small></div></div></div>
+ <div class="link"><span class="a">⇄</span>LoRa 433 MHz<br>always<span class="a">⇄</span>mobile or<br>satellite</div>
  <div class="col com"><h3>📡 Communication</h3>
-  <div class="box"><span class="e">🚌</span><div>Nearby resQbox vehicles<small>relay · carry · Accept</small></div></div>
+  <div class="box"><span class="e">📶</span><div>Mobile network<small>~1 s when in coverage</small></div></div>
+  <div class="box"><span class="e">🛰️</span><div>Satellite network<small>when there is no signal</small></div></div>
+  <div class="box"><span class="e">🚌</span><div>Volunteer units<small>OLED · buzzer · Accept</small></div></div>
   <div class="box"><span class="e">🔁</span><div>Multi-hop relay<small>up to 4 hops</small></div></div>
   <div class="box"><span class="e">✉️</span><div>Store and forward<small>upload on reaching signal</small></div></div>
-  <div class="box"><span class="e">🗼</span><div>LoRa gateways<small>towers, toll plazas</small></div></div>
-  <div class="box"><span class="e">🛰️</span><div>Satellite network<small>works with any sky view</small></div></div></div>
+  <div class="box"><span class="e">🗼</span><div>Gateways<small>a unit with signal uploads for others</small></div></div></div>
  <div class="link"><span class="a">⇄</span>internet<br>+ satellite<br>downlink</div>
  <div class="col gnd"><h3>🏢 Ground station</h3>
   <div class="box"><span class="e">✔️</span><div>Verify signature<small>reject fakes</small></div></div>
@@ -92,7 +94,7 @@ h2{margin:0 0 4px;font-size:26px;letter-spacing:.3px} h2 b{color:#ff5a5f} .sub{c
  <text x="722" y="190" fill="#a8b3c2" font-size="12.5">uploads over mobile network</text>
  <rect x="880" y="40" width="220" height="110" rx="14" fill="#3fb95022" stroke="#3fb950" stroke-width="2"/>
  <text x="900" y="72" fill="#7ee787" font-weight="700" font-size="16">🏢 Ground station</text>
- <text x="900" y="96" fill="#e6edf3" font-size="12.5">verifies · dispatches 🚑</text><text x="900" y="116" fill="#e6edf3" font-size="12.5">112 · 108 · 1033</text><text x="900" y="136" fill="#a8b3c2" font-size="12">logs which vehicle uploaded it</text>
+ <text x="900" y="96" fill="#e6edf3" font-size="12.5">verifies · dispatches 🚑</text><text x="900" y="116" fill="#e6edf3" font-size="12.5">112 · 108 · 1033</text><text x="900" y="136" fill="#a8b3c2" font-size="12">uses the first copy to arrive</text>
  <path d="M760,120 L875,95" stroke="#e6edf3" stroke-width="2.5" marker-end="url(#ar)"/>
  <text x="60" y="60" font-size="34">🛰️</text><text x="105" y="50" fill="#ff8a8d" font-size="13">sky blocked (cliff, tunnel,</text><text x="105" y="67" fill="#ff8a8d" font-size="13">forest canopy): copies lost</text>
  <path d="M292,236 L110,80" stroke="#ff5a5f" stroke-width="2" stroke-dasharray="3 5"/><text x="185" y="150" fill="#ff5a5f" font-size="22" font-weight="700">✕</text>
@@ -115,24 +117,25 @@ h2{margin:0 0 4px;font-size:26px;letter-spacing:.3px} h2 b{color:#ff5a5f} .sub{c
 
 <!-- 5 wiring -->
 <div class="fig" id="wiring">
-<h2>Black box wiring (prototype plan)</h2><div class="sub">ESP32 LoRa board (Heltec WiFi LoRa 32 V3, 868 MHz) · check pins against your exact board before soldering</div>
-<svg width="1128" height="440" viewBox="0 0 1128 440" font-family="Inter,Segoe UI,Arial" font-size="14">
- <rect x="414" y="70" width="300" height="300" rx="18" fill="#1f6feb22" stroke="#58a6ff" stroke-width="2.5"/>
- <text x="564" y="110" fill="#79c0ff" text-anchor="middle" font-weight="700" font-size="18">ESP32 + SX1262 LoRa</text>
- <text x="564" y="132" fill="#a8b3c2" text-anchor="middle" font-size="13">Heltec WiFi LoRa 32 V3</text>
- <rect x="474" y="160" width="180" height="70" rx="8" fill="#0f1420" stroke="#33405a"/><text x="564" y="200" fill="#e6edf3" text-anchor="middle" font-size="13">on-board OLED (17/18)</text>
- <text x="564" y="270" fill="#e6edf3" text-anchor="middle">📶 868 MHz antenna</text>
- <text x="564" y="300" fill="#a8b3c2" text-anchor="middle" font-size="12.5">865–867 MHz band in India</text>
- <text x="564" y="340" fill="#a8b3c2" text-anchor="middle" font-size="12.5">PRG button = SOS (GPIO 0)</text>
+<h2>Black box wiring (prototype)</h2><div class="sub">ESP32 WROOM-32 DevKit + SX1278 Ra-02 LoRa (433 MHz) · same pins as firmware/wokwi/config.h · all parts run on 3.3 V</div>
+<svg width="1128" height="470" viewBox="0 0 1128 470" font-family="Inter,Segoe UI,Arial" font-size="14">
+ <rect x="414" y="70" width="300" height="320" rx="18" fill="#1f6feb22" stroke="#58a6ff" stroke-width="2.5"/>
+ <text x="564" y="110" fill="#79c0ff" text-anchor="middle" font-weight="700" font-size="18">ESP32 WROOM-32</text>
+ <text x="564" y="132" fill="#a8b3c2" text-anchor="middle" font-size="13">30-pin DevKit · Wi-Fi to phone hotspot</text>
+ <rect x="459" y="155" width="210" height="64" rx="8" fill="#0f1420" stroke="#33405a"/><text x="564" y="183" fill="#e6edf3" text-anchor="middle" font-size="13">I²C bus: SDA 21 · SCL 22</text><text x="564" y="203" fill="#a8b3c2" text-anchor="middle" font-size="12">MPU6050 + SSD1306 OLED share it</text>
+ <rect x="459" y="235" width="210" height="64" rx="8" fill="#0f1420" stroke="#33405a"/><text x="564" y="263" fill="#e6edf3" text-anchor="middle" font-size="13">SPI bus: SCK 18 · MISO 19</text><text x="564" y="283" fill="#e6edf3" text-anchor="middle" font-size="13">MOSI 23</text>
+ <text x="564" y="330" fill="#a8b3c2" text-anchor="middle" font-size="12.5">uplink: phone hotspot in the prototype</text>
+ <text x="564" y="352" fill="#a8b3c2" text-anchor="middle" font-size="12.5">(stands in for the mobile / satellite modem)</text>
  <g font-size="13.5">
- <rect x="30" y="60" width="250" height="90" rx="12" fill="#ff5a5f1a" stroke="#ff5a5f"/><text x="48" y="90" fill="#ff8a8d" font-weight="700">🧭 MPU6050 (±16 g)</text><text x="48" y="114" fill="#e6edf3">SDA → GPIO 41 · SCL → GPIO 42</text><text x="48" y="134" fill="#a8b3c2" font-size="12.5">VCC → 3V3 · GND → GND</text>
- <rect x="30" y="180" width="250" height="90" rx="12" fill="#f0b2321a" stroke="#f0b232"/><text x="48" y="210" fill="#f5c96b" font-weight="700">📍 NEO-6M / M8N GPS</text><text x="48" y="234" fill="#e6edf3">TX → GPIO 47 · RX ← GPIO 48</text><text x="48" y="254" fill="#a8b3c2" font-size="12.5">VCC → 3V3 · GND → GND</text>
- <rect x="30" y="300" width="250" height="90" rx="12" fill="#3fb9501a" stroke="#3fb950"/><text x="48" y="330" fill="#7ee787" font-weight="700">🔋 LiPo + TP4056</text><text x="48" y="354" fill="#e6edf3">→ board battery connector</text><text x="48" y="374" fill="#a8b3c2" font-size="12.5">keeps the box alive after a crash</text>
- <rect x="848" y="60" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="90" fill="#c3a1ff" font-weight="700">🔔 Buzzer</text><text x="866" y="114" fill="#e6edf3">+ → GPIO 4</text><text x="866" y="134" fill="#a8b3c2" font-size="12.5">cancel-window alarm</text>
- <rect x="848" y="180" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="210" fill="#c3a1ff" font-weight="700">✋ CANCEL button</text><text x="866" y="234" fill="#e6edf3">GPIO 5 → GND (pull-up)</text><text x="866" y="254" fill="#a8b3c2" font-size="12.5">"I'm OK"</text>
- <rect x="848" y="300" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="330" fill="#c3a1ff" font-weight="700">🚦 Status LEDs (220 Ω)</text><text x="866" y="354" fill="#e6edf3">🔴 GPIO 6 · 🟠 GPIO 7 · 🟢 GPIO 19</text><text x="866" y="374" fill="#a8b3c2" font-size="12.5">sending · help coming · confirmed</text>
+ <rect x="30" y="40" width="250" height="90" rx="12" fill="#ff5a5f1a" stroke="#ff5a5f"/><text x="48" y="70" fill="#ff8a8d" font-weight="700">🧭 MPU6050 + 🖥️ OLED</text><text x="48" y="94" fill="#e6edf3">SDA → GPIO 21 · SCL → GPIO 22</text><text x="48" y="114" fill="#a8b3c2" font-size="12.5">VCC → 3V3 · GND → GND</text>
+ <rect x="30" y="150" width="250" height="110" rx="12" fill="#58a6ff1a" stroke="#58a6ff"/><text x="48" y="180" fill="#79c0ff" font-weight="700">📻 SX1278 Ra-02 (433 MHz)</text><text x="48" y="204" fill="#e6edf3">NSS 5 · RST 14 · DIO0 26</text><text x="48" y="224" fill="#e6edf3">SCK 18 · MISO 19 · MOSI 23</text><text x="48" y="244" fill="#a8b3c2" font-size="12.5">3V3 only · fit the antenna first</text>
+ <rect x="30" y="280" width="250" height="80" rx="12" fill="#f0b2321a" stroke="#f0b232"/><text x="48" y="310" fill="#f5c96b" font-weight="700">📍 NEO-6M GPS</text><text x="48" y="334" fill="#e6edf3">TX → GPIO 16 · RX ← GPIO 17</text>
+ <rect x="30" y="380" width="250" height="80" rx="12" fill="#3fb9501a" stroke="#3fb950"/><text x="48" y="410" fill="#7ee787" font-weight="700">🔋 18650 + TP4056</text><text x="48" y="434" fill="#a8b3c2" font-size="12.5">keeps the box alive after a crash</text>
+ <rect x="848" y="60" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="90" fill="#c3a1ff" font-weight="700">🔔 Buzzer</text><text x="866" y="114" fill="#e6edf3">+ → GPIO 2</text><text x="866" y="134" fill="#a8b3c2" font-size="12.5">cancel-window alarm</text>
+ <rect x="848" y="180" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="210" fill="#c3a1ff" font-weight="700">✋ Buttons (to GND)</text><text x="866" y="234" fill="#e6edf3">CANCEL → GPIO 4 · SOS → GPIO 13</text><text x="866" y="254" fill="#a8b3c2" font-size="12.5">internal pull-ups</text>
+ <rect x="848" y="300" width="250" height="90" rx="12" fill="#a371f71a" stroke="#a371f7"/><text x="866" y="330" fill="#c3a1ff" font-weight="700">🚦 Status LEDs (220 Ω)</text><text x="866" y="354" fill="#e6edf3">🔴 32 · 🟠 33 · 🟢 25</text><text x="866" y="374" fill="#a8b3c2" font-size="12.5">sending · help coming · confirmed</text>
  </g>
- <g stroke-width="2.5" fill="none"><path d="M280,105 L414,150" stroke="#ff5a5f"/><path d="M280,225 L414,225" stroke="#f0b232"/><path d="M280,345 L414,300" stroke="#3fb950"/>
+ <g stroke-width="2.5" fill="none"><path d="M280,85 L459,187" stroke="#ff5a5f"/><path d="M280,205 L459,267" stroke="#58a6ff"/><path d="M280,320 L414,330" stroke="#f0b232"/><path d="M280,420 L414,375" stroke="#3fb950"/>
  <path d="M714,150 L848,105" stroke="#a371f7"/><path d="M714,225 L848,225" stroke="#a371f7"/><path d="M714,300 L848,345" stroke="#a371f7"/></g>
 </svg></div>
 </body></html>

@@ -45,7 +45,7 @@ BASELINE_DISCOVERY_MIN = 15.0  # until a passer-by finds a crash on a quiet hill
 BASELINE_DRIVE_KMH = 40.0      # that passer-by drives to the nearest mobile signal
 BASELINE_CALL_MIN = 3.0        # getting through to 108 and explaining the location
 
-# Typical ground-level vehicle-to-vehicle LoRa range (868 MHz, small antennas). Ballparks,
+# Typical ground-level vehicle-to-vehicle LoRa range (433 MHz, small antennas). Ballparks,
 # not guarantees: real range depends on antennas, height, spreading factor and terrain.
 TERRAIN_RANGE_KM = {"hilly": 2.0, "mixed": 5.0, "open": 10.0}
 ZONE_SIZES = {"small": 0.5, "medium": 0.75, "large": 1.0, "very_large": 1.3}

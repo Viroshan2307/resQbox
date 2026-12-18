@@ -12,9 +12,9 @@
 ![Theme](https://img.shields.io/badge/IIT%20Madras%20Road%20Safety%20Hackathon%202027-Theme%203%3A%20Emergency%20Care-1f6feb?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)
-![LoRa](https://img.shields.io/badge/LoRa-865--867%20MHz-6e40c9?style=flat-square)
+![LoRa](https://img.shields.io/badge/LoRa-433%20MHz%20(SX1278)-6e40c9?style=flat-square)
 ![Tests](https://img.shields.io/badge/tests-142%20passing-2ea043?style=flat-square)
-![Status](https://img.shields.io/badge/stage-software%20prototype-orange?style=flat-square)
+![Status](https://img.shields.io/badge/stage-software%20%2B%20Wokwi%20firmware-orange?style=flat-square)
 
 [Live demo](https://resqbox-yt5s.onrender.com/?room=wokwi) ·
 [Black box in Wokwi](https://wokwi.com/projects/483570152733972481) ·
@@ -44,9 +44,9 @@
 | **Theme** | Theme 3: Emergency Care, post-crash response |
 | **Road users** | Car, bus, truck and two-wheeler occupants on hill, forest, border and remote highway roads |
 | **Place** | Roads with no mobile coverage. Demo: Kolli Hills ghat road, Namakkal, Tamil Nadu |
-| **The idea** | An in-vehicle black box that detects a crash by itself and sends an alert over **LoRa radio** (to nearby vehicles) and **satellite** (to a ground station that hands off to **112 / 108 / 1033**), resending until help confirms |
-| **What's here now** | A complete software prototype: detection logic, packet format (Python + C), simulated LoRa and satellite links, a real ground station and an interactive map simulation, deployed live |
-| **Next** | ESP32 + LoRa hardware build (plan, parts list and wiring below) |
+| **The idea** | An in-vehicle black box that detects a crash by itself and sends an alert over **LoRa radio** (to nearby vehicles) and over the **mobile network when there is signal, otherwise satellite** (to a ground station that hands off to **112 / 108 / 1033**), resending until help confirms |
+| **What's here now** | A complete software prototype (detection logic, packet format in Python + C, simulated LoRa and satellite links, a real ground station, an interactive map simulation, deployed live) and the **real ESP32 firmware** for the crash box and the volunteer unit, running together in the Wokwi simulator on one shared LoRa "air" with the live map |
+| **Next** | Real hardware: ESP32 WROOM-32 + SX1278 Ra-02 (433 MHz) boards, a phone hotspot as the uplink, a 3D-printed case (parts list and wiring below) |
 
 ---
 
@@ -84,10 +84,11 @@ Picture a car that goes off a hairpin bend on a ghat road at night:
 
 1. 🧠 **Detects the crash itself** from an accelerometer, gyroscope and GPS (impact, rollover, sudden stop).
 2. ⏱️ **Gives the occupants 15 seconds to cancel** (buzzer and flashing LED), so a pothole or a minor knock doesn't call an ambulance.
-3. 📡 **Sends a tiny 30-byte signed alert on two paths at once:**
-   - **LoRa radio** to every equipped vehicle within a few km (buses, trucks, ambulances, cabs). They can **drive to help**, **relay** the alert onward, and **carry a copy** out of the dead zone and upload it the moment they get signal.
-   - **Satellite** to a ground station, which works anywhere with a view of the sky.
-4. 🏥 **The ground station** checks the signature, merges duplicate copies, hands the case to **112 / 108 / 1033**, sends the nearest ambulance and picks a suitable hospital.
+3. 📡 **Sends a tiny 30-byte signed alert on every path it can reach at once** (the station uses whichever copy arrives first):
+   - **LoRa radio, always,** to every equipped vehicle within a few km (buses, trucks, ambulances, cabs). They can **drive to help**, **relay** the alert onward, and **carry a copy** out of the dead zone and upload it the moment they get signal.
+   - **Mobile network** straight to the ground station when the car has signal (about 1 s).
+   - **Satellite** to the ground station when there is no signal; it works anywhere with a view of the sky.
+4. 🏥 **The ground station** checks the signature, merges duplicate copies (the first to arrive counts), hands the case to **112 / 108 / 1033**, sends the nearest ambulance and picks a suitable hospital.
 5. 🔁 **The box keeps resending until the ground station confirms.** Only a confirmation signed for that box stops it, so a lost message is never mistaken for a delivered one.
 6. ✅ The box shows **"Help is coming, ETA N min"** with a green light, so the occupants know.
 
@@ -96,7 +97,7 @@ Picture a car that goes off a hairpin bend on a ghat road at night:
 | | Today | With resQbox |
 |---|---|---|
 | Who raises the alarm | A conscious person with a phone | The vehicle itself |
-| Needs mobile signal | Yes | **No** (LoRa + satellite) |
+| Needs mobile signal | Yes | **No.** Uses it when there is signal (~1 s), otherwise LoRa + satellite |
 | Delivery | One call, hope it connects | **Resends until signed confirmation** |
 | Nearby help | Only if someone happens to pass | **Equipped vehicles within range are alerted in seconds** |
 | False alarms | n/a | 2-of-3 sensor vote + 15 s cancel window |
@@ -114,11 +115,11 @@ Picture a car that goes off a hairpin bend on a ghat road at night:
 |---|---|---|
 | 1 | **Detect** | 100 Hz IMU + GPS. Impact ≥ 4 g, rollover > 60° held for 1.5 s (only if the vehicle was moving), sudden stop from ≥ 20 to ≤ 3 km/h within 4 s. A crash needs **2 of 3**, or one severe impact ≥ 12 g alone. |
 | 2 | **Confirm** | Buzzer and red LED for 15 s. **CANCEL** stops everything; **SEND NOW** skips the wait. |
-| 3 | **Alert** | A 30-byte flash alert (location, crash type, time) goes out on LoRa and satellite together, followed by a 33-byte full report (peak g, speed, tilt, vehicle type, occupants, hazardous cargo, battery). |
-| 4 | **Spread** | Every resQbox within LoRa range shows the alert with distance and direction. Vehicles **relay it automatically** (multi-hop) and **carry a copy** until they reach coverage. Drivers can press **Accept** to drive to help. |
+| 3 | **Alert** | A 30-byte flash alert (location, crash type, time) goes out on LoRa, and at the same time on the mobile network if the car has signal (about 1 s) or by satellite if it has none, followed by a 33-byte full report (peak g, speed, tilt, vehicle type, occupants, hazardous cargo, battery). |
+| 4 | **Spread** | Every resQbox and volunteer unit within LoRa range shows the alert with distance and direction. Vehicles **relay it automatically** (multi-hop) and **carry a copy** until they reach coverage. Drivers can press **Accept** to drive to help. |
 | 5 | **Receive** | The ground station verifies the tag, merges all copies (same message ID) into one case and logs it. |
 | 6 | **Dispatch** | Hand-off to 112 / 108 / 1033 with a ready-made payload; nearest free ambulance, trauma-capable hospital for severe crashes; volunteers ranked and the top 2–3 asked first. If nobody is confirmed coming, a human dispatcher is flagged. |
-| 7 | **Confirm back** | The station's signed acknowledgement returns by satellite, or by LoRa through the vehicle that carried the alert. The box stops resending and shows the ETA. |
+| 7 | **Confirm back** | The station's signed acknowledgement returns the way the alert came: mobile network, satellite, or LoRa through the vehicle that carried the alert. The box stops resending and shows the ETA. |
 
 ### Who gets alerted
 
@@ -186,14 +187,14 @@ resQbox/
 │   ├── platformio.ini               Build the same firmware for the real board
 │   └── test/                        C tests: packets vs Python vectors, detector vs Python
 ├── scripts/                 Detection report, loss experiment, fake-alert test, test vectors
-├── tests/                   129 pytest tests
+├── tests/                   142 pytest tests
 ├── docs/images/             Screenshots and diagrams
 ├── docs/diagrams/           Source of the diagrams (HTML)
 ├── render.yaml · Procfile   One-click deploy to Render
 └── requirements.txt
 ```
 
-> **Honest labelling.** The ground station, dashboard, detection logic and packet code are real and run as they would in deployment. **Simulated:** the satellite link, the LoRa radio channel, the sensor data, vehicle movement and the 112 / 108 / 1033 hand-off (a mock endpoint that logs a JSON payload). Ambulance bases and hospitals on the map are mock positions. No real control room is ever contacted.
+> **Honest labelling.** The ground station, dashboard, detection logic and packet code are real and run as they would in deployment. The ESP32 firmware for the crash box and the volunteer unit is real too: it runs unchanged in the Wokwi simulator and compiles for the real boards, but has not yet run on physical hardware. **Simulated:** the satellite link, the LoRa radio channel, the sensor data, vehicle movement and the 112 / 108 / 1033 hand-off (a mock endpoint that logs a JSON payload). Ambulance bases and hospitals on the map are mock positions. No real control room is ever contacted.
 
 ---
 
@@ -223,6 +224,7 @@ The simulation puts the whole system on a live map of the **Kolli Hills ghat roa
 | 🚑 **Ground station** | Signature check, merged copies, mock 112 / 108 / 1033 hand-off, nearest ambulance animated on the map with a live ETA, hospital choice, dispatcher flag. |
 | ⏳ **Minutes saved & golden hour** | Time to alert with resQbox vs. a "without resQbox" estimate (someone finds the crash, drives to a signal, calls 108). The assumptions are shown on screen. |
 | 🚗 **Vehicles** | 2 to 12 other vehicles (buses, vans, lorries, cabs, two-wheelers). |
+| 🟢 **Wokwi boards** | Volunteer units running the real firmware in Wokwi appear as cars with a green ring and their own LoRa circle. They hear, relay and Accept alerts together with the map's cars (see [Several boards](#several-boards-the-crash-box-and-volunteer-units-on-one-lora-air)). |
 | 📍 **Move your car** | Drag your car, or press *Move on map* and click anywhere: it jumps to the nearest road there and holds, so you can crash it exactly where you want. *Drive on* releases it. |
 | 📦 **View packet** | On any black box: the exact 30-byte alert and 33-byte report it puts on the air, byte by byte (hex, field, meaning), plus the station's signed confirmation and every transmission attempt. |
 | 📄 **Results / Reset** | One-page Markdown summary of the run; clear everything and start again. |
@@ -344,10 +346,11 @@ Before the boards arrive, the **real black box firmware** runs in [Wokwi](https:
 
 | In Wokwi | On the real board | Why |
 |---|---|---|
-| ESP32 DevKit | ESP32 LoRa 868 MHz board | Same firmware; pins in `config.h` |
+| ESP32 DevKit | ESP32 WROOM-32 DevKit + SX1278 Ra-02 (433 MHz) | Same firmware; pins in `config.h` |
 | MPU6050, OLED, buzzer, LEDs, CANCEL / SOS buttons | The same parts | Wokwi has all of them |
 | **GPS sim** custom chip (`gps-sim.chip.c`) | NEO-6M | Wokwi has no GPS part. **With the live map open, the box takes its GPS from your car (★) on the map**, so it is wherever you place and drive that car. Without the map, this chip sends real NMEA at 9600 baud along the Kolli Hills ghat road; a slider sets the speed, another drops the fix |
-| **Wi-Fi uplink** to the ground station, over MQTT (public broker) | LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa. The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the board. MQTT is used because the hosting edge refuses HTTPS from Wokwi's shared gateway (`RQ_WIFI_VIA_MQTT 0` = HTTPS instead). The server re-broadcasts the box's exact bytes on the simulated LoRa channel, so nearby vehicles on the map still get the alert |
+| **LoRa "air"** on the live map, over MQTT (`RqAirRadio`) | SX1278 Ra-02 LoRa radio (`radio_lora.h`, RadioLib) | Wokwi has no LoRa part. The box's LoRa packets go to a shared simulated air at its car's position, heard by map vehicles and other Wokwi boards within range (below). The radio layer (`radio.h`) is swappable: set `RQ_USE_LORA 1` for the real board |
+| **Wi-Fi uplink** to the ground station, over MQTT (public broker) | Phone hotspot in the prototype; mobile / satellite modem later | Stands in for the mobile network or satellite path. The map decides which: mobile (about 1 s) if your car has signal, otherwise the simulated satellite. MQTT is used because the hosting edge refuses HTTPS from Wokwi's shared gateway (`RQ_WIFI_VIA_MQTT 0` = HTTPS instead) |
 
 The ground station checks every packet from the box exactly as on the other paths: HMAC tag with the box's key, timestamp window, duplicates merged. A forged or altered packet is rejected. The C++ crash detector (`firmware/wokwi/detector.h`) is a line-by-line port of `resqbox/detection.py`, and a test runs all recorded traces through both and checks they agree.
 
@@ -360,7 +363,7 @@ The ground station checks every packet from the box exactly as on the other path
 5. On the map, place your car (★) where you want it, e.g. inside a red **no-network** zone (drag it, or **Move on map**), then press **Drive**. The map decides where the car is; the box just goes along.
 6. Make a crash: click the **MPU6050** and drag **accelX to −2 g** (or +2 g, or Y to 2 g: any hard hit of 2 g or more). One hard hit is a crash in the Wokwi build, whether your car is driving or on Hold. Your car stops on the map where it is. Or just **click SOS** for a manual alert.
 7. Buzzer and red LED, 15 s countdown on the OLED. Press **CANCEL** for "I'm OK" (nothing is sent), or **SOS** to send now, or wait. Set accelX back to 0.
-8. The alert goes out from that spot by the normal paths: mobile network if the car has signal, otherwise **satellite + LoRa relay** through nearby vehicles (Block sky and LoRa off work too). When the confirmation gets back, the box turns **green: "HELP IS COMING, ETA x min"**.
+8. The alert goes out from that spot by the normal paths: LoRa always, plus the mobile network if the car has signal, otherwise **satellite**, with the **LoRa relay** through nearby vehicles (Block sky and LoRa off work too). When the confirmation gets back, the box turns **green: "HELP IS COMING, ETA x min"**.
 9. Press **CANCEL** on the box to re-arm it and set **accelX back to 0** (the MPU reads 1.00 g at rest; until then the OLED reminds you and detection waits). Your car is back on the road; press **Drive**, and you can crash again as often as you like.
 
 In the Wokwi build one hit of 2 g or more is enough (`RQ_SEVERE_G` in `config.h`) and one click on SOS sends a manual alert (`RQ_SOS_HOLD_MS`). The real box uses the stricter design values: an ordinary impact needs a second sign (sudden stop or rollover), and SOS must be held 3 s. Click **Save** in Wokwi (free account) to get a link you can share with the judges.
@@ -396,50 +399,60 @@ Everything is checked by tests: the units, the crash box and the map's cars hear
 
 The software was built first so the hardware build only has to swap the simulated parts for real ones. The detection code and packet format are written to move to the ESP32 unchanged (the C packet code is already tested byte for byte against Python).
 
-### Prototype parts list (about ₹8,000 – 10,000)
+### Prototype parts list (about ₹4,500 – 5,500 for 1 box + 2 volunteer units)
+
+Priced at a local electronics shop (Dec 2026). The prototype uses a **phone hotspot** as the uplink instead of a GSM modem, so there is no SIM module, SIM card or 12 V supply to buy.
+
+**Crash box (about ₹2,000 + antenna)**
 
 | Part | Qty | Purpose | Approx. cost |
 |---|---|---|---|
-| ESP32 WROOM-32 DevKit | 3 | Black box, volunteer unit, gateway unit | ₹350 – 500 each |
-| SX1278 **Ra-02** LoRa module, **433 MHz**, with spring or SMA antenna | 3 | LoRa radio for each board | ₹450 – 700 each |
-| SSD1306 0.96" OLED (I2C) | 3 | Screens | ₹200 each |
-| MPU6050 accelerometer + gyroscope (set to ±16 g) | 1–2 | Impact and rollover | ₹150 |
-| NEO-6M / NEO-M8N GPS module | 1–2 | Location and speed | ₹350 – 800 |
-| Buzzer, push buttons, red / amber / green LEDs | set | Cancel window, SOS, status | ₹100 |
-| LiPo battery + TP4056 charger | 1 | Backup power | ₹300 |
-| ABS enclosure | 1 | Black box case | ₹200 |
-| Breadboard, jumper wires | set | Prototyping | ₹200 |
-| Toy car / RC car | 1 | Crash and rollover tests | ₹300 – 600 |
+| ESP32 WROOM-32 DevKit (30-pin) | 1 | Brain, Wi-Fi to the phone hotspot | ₹429 |
+| SX1278 **Ra-02** LoRa module, **433 MHz** | 1 | LoRa radio | ₹499 |
+| 433 MHz LoRa antenna (SMA or spring) | 1 | Range | bought online |
+| MPU6050 accelerometer + gyroscope (set to ±16 g) | 1 | Impact and rollover | ₹249 |
+| NEO-6M GPS module | 1 | Location and speed | ₹349 |
+| SSD1306 0.96" OLED (I2C) | 1 | Countdown and status screen | ₹209 |
+| Buzzer, 2 push buttons, red / amber / green LEDs, resistors | set | Cancel window, SOS, status | ₹100 |
+| 18650 cell + holder + TP4056 charger | 1 | Backup power | ₹126 |
+| Dot board, jumper wires, berg strips | set | Assembly | ₹69 |
+| 3D-printed case (PETG or ABS, about 120 × 80 × 40 mm) | 1 | Enclosure, about 200 – 220 g with everything inside | print |
+
+**Volunteer unit (about ₹1,150 each, 2 units)**: ESP32 + Ra-02 + 433 MHz antenna + OLED + buzzer + ACCEPT button + red / blue LEDs. A USB power bank is enough. NEO-6M optional.
+
+**Tests:** a toy or RC car for crash and rollover runs (₹300 – 600).
 
 > ⚠️ **Frequency in India:** 433.05–434.79 MHz and 865–867 MHz are both licence-free for low-power devices. We use **433 MHz Ra-02** modules (what the local shop stocks); keep the transmit power within the legal limit. Never use 915 MHz. The firmware also supports SX1276 (868 MHz) and SX1262 boards: change `RQ_LORA_CHIP` in `config.h`.
 
-### Wiring the black box (proposed)
+### Wiring the black box
 
-<p align="center"><img src="docs/images/wiring.png" alt="Black box wiring: MPU6050, GPS, battery, buzzer, cancel button and LEDs on a Heltec WiFi LoRa 32 V3" width="100%"></p>
+<p align="center"><img src="docs/images/wiring.png" alt="Black box wiring: ESP32 WROOM-32 with SX1278 Ra-02 LoRa, MPU6050, OLED, NEO-6M GPS, battery, buzzer, buttons and LEDs" width="100%"></p>
 
 **Ra-02 to ESP32 WROOM (all 3 boards):** NSS → GPIO5, SCK → 18, MISO → 19, MOSI → 23, RST → 14, DIO0 → 26, 3.3 V and GND (3.3 V only: the Ra-02 is not 5 V tolerant). Always fit the antenna before powering the module. The other pins stay as in Wokwi (MPU6050 + OLED on 21/22, GPS on 16/17, buzzer 2, LEDs 32/33/25, CANCEL 4, SOS 13).
 
-<sub>The picture above shows the earlier Heltec plan; the pin list here is current. Pins are a starting plan. Check them against the pinout of the exact board you buy before soldering. The diagrams are drawn from <code>docs/diagrams/diagrams.html</code>.</sub>
+**Volunteer unit:** ESP32 + Ra-02 (same pins) + OLED on 21/22 + buzzer 2 + red LED 32 (crash nearby) + blue LED 33 (gateway) + ACCEPT button 4; NEO-6M on 16/17 optional.
+
+<sub>Pins match `firmware/wokwi/config.h` and `firmware/wokwi-volunteer/config.h`. Check them against the pinout of the exact board you buy before soldering. The diagrams are drawn from <code>docs/diagrams/diagrams.html</code>.</sub>
 
 ### Firmware plan
 
-- **Toolchain:** PlatformIO + Arduino-ESP32.
+- **Toolchain:** Arduino-ESP32 (Arduino IDE or PlatformIO).
 - **Libraries:** RadioLib (LoRa), TinyGPSPlus (GPS), an MPU6050 library, mbedTLS (HMAC-SHA256, built into the ESP32 SDK).
 - **Port:** ✅ done. `resqbox/detection.py` → `firmware/wokwi/detector.h` (C++, checked against Python), packet code `resqbox_protocol.h` as is. The full firmware already runs in Wokwi (above) and compiles for the ESP32 with Wi-Fi or LoRa (SX1278 Ra-02, SX1276, SX1262). The volunteer unit firmware (`firmware/wokwi-volunteer/`) compiles for Wokwi and for the real Ra-02 + GPS build.
 - **Radio:** SF9–SF10, 125 kHz on the road for range; SF7 on the bench for speed. A 30-byte alert takes well under half a second on air at SF9.
-- **Satellite:** simulated by the ground gateway until a licensed satellite IoT service is chosen (satellite devices need DoT permission in India).
+- **Uplink:** in the prototype the board joins a **phone hotspot** over Wi-Fi and talks to the ground station over MQTT; this stands in for the mobile modem. Satellite stays simulated by the ground station until a licensed satellite IoT service is chosen (satellite devices need DoT permission in India).
 
 ### Build phases
 
 | Phase | Goal |
 |---|---|
-| 0 | Order parts, set up PlatformIO, team roles |
+| 0 | Order parts, set up Arduino-ESP32, team roles |
 | 1 | ✅ Software prototype: detection, packets, simulated links, ground station, simulation |
 | 2 | Sensors on the bench: read MPU6050 + GPS, run detection on the ESP32 |
 | 3 | ✅ in Wokwi (several boards on the shared air). Real: two boards talking over LoRa: alert, Accept, acknowledgement |
 | 4 | Full loop: box → LoRa → gateway → ground station → confirmation; toy-car crash tests |
 | 5 | Range and reliability tests: distance, terrain, night, rain, packet loss |
-| 6 | Enclosure, battery backup, power-loss test |
+| 6 | 3D-printed case, battery backup, power-loss test |
 | 7 | Demo video, results table, pitch deck |
 
 ### Test plan for the hardware
@@ -455,7 +468,7 @@ The software was built first so the hardware build only has to swap the simulate
 
 ## 📊 Results so far
 
-> These come from the **software prototype with simulated data**. They show the logic does what it should; they say nothing yet about real-world accuracy. Real results will come from bench, toy-car and road tests in phases 4–5.
+> These come from the **software prototype and the Wokwi firmware, with simulated data**. They show the logic does what it should; they say nothing yet about real-world accuracy. Real results will come from bench, toy-car and road tests in phases 4–5.
 
 ### Crash detection: 20 runs per scenario
 
@@ -487,7 +500,8 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 - 🔐 **Fake alerts: 4 / 4 rejected** (wrong key, altered location, unregistered device, truncated packet).
 - 🗺️ **Dead-zone rollover with the satellite blocked:** confirmed back at the car through the LoRa relay about **6 s after SEND NOW**.
 - ⏳ **Minutes saved** in sample runs: about **19 – 27 minutes** to alert. Golden-hour view: about **54 min** from crash to hospital with resQbox vs. about **81 min** without (based on the on-screen assumptions: 15 min until someone finds the crash, driving to signal at 40 km/h, 3 min call).
-- 🧪 **108 automated tests pass**, and the C packet code matches Python byte for byte.
+- 🧪 **142 automated tests pass**, and the C packet code matches Python byte for byte.
+- 📡 **Wokwi, 1 crash box + 3 volunteer units at 1, 4 and 8 km:** the 1 and 4 km units heard the alert directly, the 8 km unit only through a relay; an Accept reached the box ("Help coming"), and the station's confirmation came back over LoRa.
 
 ### Known limitations (reported honestly)
 
@@ -520,7 +534,8 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 - [x] Ground station with dispatch, escalation and live dashboard
 - [x] Interactive map simulation, deployed online
 - [x] ESP32 firmware running in the Wokwi simulator, alerting the live ground station
-- [ ] ESP32 hardware build and toy-car crash tests
+- [x] Volunteer unit firmware (Accept, relay, gateway) and several Wokwi boards on one shared LoRa air with the map
+- [ ] ESP32 + Ra-02 hardware build, 3D-printed case and toy-car crash tests
 - [ ] Field range tests on a ghat road (day, night, rain)
 - [ ] Real satellite IoT service (licensed in India)
 - [ ] Public-key signatures so volunteer units can verify alerts
@@ -531,7 +546,7 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 | Member | Role | Responsibilities |
 |---|---|---|
 | **Viroshan S** | Team lead · idea & system design · software developer | Original idea, overall architecture, crash-alert workflow, ground station and simulation software, deployment of the live demo |
-| **Ranjith G** | Hardware builder · firmware | ESP32 + LoRa black box build, sensor wiring (MPU6050, GPS), firmware port, bench and toy-car crash tests |
+| **Ranjith G** | Hardware builder · firmware | ESP32 + Ra-02 LoRa black box and volunteer unit build, sensor wiring (MPU6050, GPS), firmware port, bench and toy-car crash tests |
 | **Muzammil Sahul** | Pitch & media | Pitch deck (PPT), demo video recording and editing, build photos |
 | **Lakshith A** | Research & testing | Sourcing facts and statistics, citations and credits, field test plan (range, night, rain), results table |
 
