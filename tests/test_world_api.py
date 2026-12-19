@@ -605,3 +605,14 @@ def test_unit_names_restarted_tabs_and_map_accept_states():
     pop = next(p for p in w.snapshot()["popups"] if p["vehicle_id"] == node)
     assert pop["vehicle"] == "Volunteer 1 (5E000043)" and pop["vehicle_state"] == "responding"
     loop.close()
+
+
+def test_parked_unit_drives_when_released():
+    w, T, pushed, to = _air_world()
+    node = 0x5E000061
+    v = w.add_board(node, 1.0)
+    assert v.held and v.speed_kmh == 0
+    w.hold_vehicle(node, False)                                       # "Drive on"
+    lat, lon = v.lat, v.lon
+    _run(w, T, 10)
+    assert v.speed_kmh > 0 and distance_km(lat, lon, v.lat, v.lon) > 0.01

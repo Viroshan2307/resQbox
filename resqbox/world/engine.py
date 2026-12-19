@@ -71,6 +71,7 @@ HW_DEVICES = {0xB0C5F001: "Wokwi black box (ESP32 firmware)"}
 HW_CRASH_TYPE = "hardware"
 BOARD_FIRST, BOARD_LAST = 0x5E000000, 0x5EFFFFFF   # ids of firmware volunteer units (Wokwi / ESP32)
 MAX_BOARDS = 8
+BOARD_DRIVE_KMH = 35.0     # a parked Wokwi unit's car drives at this speed when you press Drive on
 BOARD_ASLEEP_S = 25.0     # a unit silent this long: its Wokwi tab is probably in the background
 HW_LINK_S = 10.0          # the box counts as fitted in your car while it read the map GPS this recently
 
@@ -424,6 +425,8 @@ class World:
         if v is None:
             raise ValueError("unknown vehicle")
         v.held = bool(held)
+        if not v.held and v.state == "driving" and v.speed_kmh < 5:
+            v.speed_kmh = getattr(v, "cruise_kmh", 0) or BOARD_DRIVE_KMH    # a parked unit pulls away at road speed
         self._feed("info", f"{v.name} {'is held where it is' if v.held else 'drives on'}")
 
     def packets(self, sid: int) -> dict:
