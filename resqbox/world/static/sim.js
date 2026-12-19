@@ -155,14 +155,16 @@ function drawPopups() {
     if (p.state === "pending") body = `<div class="alert">⚠ CRASH ALERT</div>
       <div class="row"><span class="arrow" style="transform:rotate(${p.bearing}deg)">⬆</span><span><span class="dist">${p.distance_km.toFixed(1)} km</span> ${p.compass}<br><span class="small">${esc(p.flags.join(", "))}</span></span></div>
       <div class="small">${esc(p.crash_vehicle)} needs help</div>`;
-    else if (p.state === "accepted") body = `<div style="color:#7CFC9A;font-weight:800">✔ YOU ARE RESPONDING</div><div class="row"><span class="arrow" style="transform:rotate(${p.bearing}deg)">⬆</span><span class="dist">${p.distance_km.toFixed(1)} km ${p.compass}</span></div><div class="small">Carrying a copy of the alert to the network</div>`;
+    else if (p.state === "asking") body = `<div style="color:#ffcf66;font-weight:800">⏳ ACCEPT SENT TO THE BOARD</div><div class="small">Waiting for the Wokwi board to sign its Accept and send it over LoRa. If this stays, open that board's Wokwi tab.</div>`;
+    else if (p.state === "accepted" && p.vehicle_state === "on_scene") body = `<div style="color:#7CFC9A;font-weight:800">✔ ARRIVED AT THE CRASH</div><div class="small">${esc(p.vehicle)} is at ${esc(p.crash_vehicle)}</div>`;
+    else if (p.state === "accepted") body = `<div style="color:#7CFC9A;font-weight:800">✔ ${p.board ? "RESPONDING (accepted)" : "YOU ARE RESPONDING"}</div><div class="row"><span class="arrow" style="transform:rotate(${p.bearing}deg)">⬆</span><span class="dist">${p.distance_km.toFixed(1)} km ${p.compass}</span></div><div class="small">Carrying a copy of the alert to the network</div>`;
     else body = `<div style="color:#ffcf66;font-weight:800">STAND BY</div><div class="small">Another driver is responding to ${esc(p.crash_vehicle)}</div>`;
     const relayInfo = `<div class="info">
       <div>${p.hops === 0 ? "📶 heard directly from the crashed car" : `📶 heard via ${p.hops} relay hop${p.hops > 1 ? "s" : ""}`}</div>
       <div>${p.relaying ? "📡 relaying automatically to vehicles further away" : "📡 relay: not needed / hop limit reached"}</div>
       <div>${p.carry === "uploaded" ? "✔ alert copy uploaded to the station" : p.carry === "carrying" ? (p.in_network ? "✉ uploading alert copy…" : "✉ carrying alert copy until mobile signal returns") : ""}</div>
       ${p.state === "pending" ? (p.board ? `<div class="muted">Real ESP32 unit: its Wokwi board beeps and shows this too. Accept here or on the board: both show it.</div>` : `<div class="muted">Relaying happens automatically. Accept = you drive to help.</div>`) : ""}</div>`;
-    const btns = p.state === "pending"
+    const btns = p.state === "pending" || (p.board && p.state === "asking")
       ? `<div class="btns"><button class="go" data-ans="${k}:1">Accept</button><button data-ans="${k}:0">Decline</button></div>`
       : `<div class="btns"><button data-dismiss="${k}">Close</button></div>`;
     return `<div class="dev"><div class="hd"><span>resQbox volunteer unit${p.board ? " (Wokwi)" : ""}</span><span>LoRa</span></div><div class="small" style="color:#c9d1d9">${esc(p.vehicle)}</div><div class="scr">${body}${relayInfo}</div>${btns}</div>`;

@@ -10,6 +10,11 @@
 // A real unit gets a fixed id and a random factory key instead of the demo key.
 #define RQ_NODE_ID          0
 #define RQ_DEVICE_ID        0        // (used by the shared radio code for the crash box only)
+// Your name for this unit, shown on the live map, its alert screens, the feed and the black box
+// panel as e.g. "Volunteer 1 (5EDE5B81)". Give each Wokwi tab its own: "Volunteer 1", "Volunteer 2"...
+// (letters, digits, spaces; up to 24). A restarted tab with the same name replaces its old copy,
+// so never give two tabs the same name.
+#define RQ_UNIT_NAME        ""            // e.g. "Volunteer 1"; empty = "Volunteer unit 5EDE5B81"
 
 // ---- where this volunteer starts (Wokwi) -------------------------------------
 // The unit appears on the live map as a parked car about this far (straight line) from your ★ car.

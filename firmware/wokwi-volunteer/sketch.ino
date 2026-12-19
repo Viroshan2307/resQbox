@@ -322,7 +322,8 @@ static void draw(double t) {
     oled.setTextColor(SSD1306_WHITE);
     oled.setTextSize(1);
     oled.setCursor(0, 0);
-    oled.printf("resQbox VOL %08lX", (unsigned long)me);
+    if (RQ_UNIT_NAME[0]) oled.printf("%.12s %08lX", RQ_UNIT_NAME, (unsigned long)me);
+    else oled.printf("resQbox VOL %08lX", (unsigned long)me);
     oled.drawFastHLine(0, 9, 128, SSD1306_WHITE);
     oled.setCursor(0, 12);
     Incident *i = (focus >= 0 && inc[focus].used) ? &inc[focus] : nullptr;
@@ -393,8 +394,8 @@ void setup() {
     GPSSerial.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
 #endif
 #if RQ_USE_WIFI
-    char hello[24];
-    snprintf(hello, sizeof hello, "vhello %.1f", (double)RQ_START_KM);
+    char hello[48];
+    snprintf(hello, sizeof hello, "vhello %.1f %s", (double)RQ_START_KM, RQ_UNIT_NAME);
     mqtt_link.start(RQ_NODE_ID ? RQ_NODE_ID : RQ_NODE_AUTO, hello);
     Serial.println("[radio] Wi-Fi/MQTT link started (id comes once the clock is known)");
 #else

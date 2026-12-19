@@ -558,3 +558,50 @@ def test_board_relay_and_map_accept_show_on_both():
     br._safe(br._handle, "wokwi", None)                               # a bad message: logged, not fatal
     assert br.errors
     loop.close()
+
+
+def test_unit_names_restarted_tabs_and_map_accept_states():
+    import asyncio
+    from resqbox.protocol import Ack, AckStatus, demo_key
+    from resqbox.world.engine import World
+    from resqbox.world.mqtt_bridge import MqttBridge
+    rooms = {}
+    loop = asyncio.new_event_loop()
+    sent = []
+    T = [1_800_000_000.0]
+    br = MqttBridge(lambda r: rooms.setdefault(r, World(seed=3, clock=lambda: T[0], use_cache=False)), loop,
+                    host="127.0.0.1", port=1, rooms=rooms)
+    br.client.publish = lambda topic, payload: sent.append((topic, payload))
+    w = br.get_world("wokwi")
+    br._handle_node("wokwi", 0x5E000041, "vhello 1.0 Volunteer 1")
+    br._handle_node("wokwi", 0x5E000042, "vhello 3.0 Volunteer 2")
+    assert w.vehicles[0x5E000041].name == "Volunteer 1 (5E000041)"
+    br._handle_node("wokwi", 0x5E000043, "vhello 1.0 Volunteer 1")     # tab 1 restarted: new id, same name
+    assert 0x5E000041 not in w.vehicles and 0x5E000043 in w.vehicles and 0x5E000042 in w.vehicles
+    # unnamed: an old unit with the same distance that went quiet is the same tab
+    br._handle_node("wokwi", 0x5E000051, "vhello 6.0")
+    br.nodes[("wokwi", 0x5E000051)][0] -= 60
+    br._handle_node("wokwi", 0x5E000052, "vhello 6.0")
+    assert 0x5E000051 not in w.vehicles and 0x5E000052 in w.vehicles
+    br._handle_node("wokwi", 0x5E000053, "vhello 6.0")                  # a second live tab: both stay
+    assert 0x5E000052 in w.vehicles and 0x5E000053 in w.vehicles
+    # map Accept: "asking" until the board's signed Accept is on the air, then responding
+    car = next(v for v in w.vehicles.values() if v.is_user)
+    w.lora_loss = 0.0
+    alert = _box_alert(w, T, car.lat, car.lon, msg=41)
+    w.hardware_uplink(alert, via="MQTT", lora=False)
+    w.hardware_air_tx(alert, 0)
+    _run(w, T, 2)
+    s = next(x for x in w.sessions.values() if x.hardware)
+    node = 0x5E000043
+    if (node, s.id) not in w.popups:
+        raise AssertionError("unit not in range")
+    w.answer_popup(node, s.id, True)
+    assert w.popups[(node, s.id)].state == "asking"
+    assert any(p == f"accept {s.device:08X} {s.msg_id}" for t, p in sent)
+    acc = Ack(node, s.msg_id, int(w.t), AckStatus.VOLUNTEER_ACCEPTED, 0, responder_id=s.device).encode(demo_key(node))
+    w.board_tx(node, acc, 0)
+    assert w.popups[(node, s.id)].state == "accepted" and w.vehicles[node].state == "responding"
+    pop = next(p for p in w.snapshot()["popups"] if p["vehicle_id"] == node)
+    assert pop["vehicle"] == "Volunteer 1 (5E000043)" and pop["vehicle_state"] == "responding"
+    loop.close()

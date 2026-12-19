@@ -109,7 +109,7 @@ private:
     PubSubClient mqtt{net};
     QueueHandle_t txq = nullptr, ackq = nullptr, airq = nullptr;
     volatile uint32_t node_id = 0;
-    char hello_msg[24] = "hello";
+    char hello_msg[48] = "hello";
     char stat[24];
     char up[64], down[64];
     volatile uint32_t srv_time = 0, srv_time_ms = 0;
