@@ -102,8 +102,8 @@ class Vehicle:
     board: bool = False             # a real firmware volunteer unit (Wokwi / ESP32) on the shared air
     board_km: float = 1.0           # a unit stays parked this far from your ★ car (its RQ_START_KM) ...
     board_follow: bool = True       # ... until you drag it somewhere yourself
-    board_anchor: tuple | None = None
-    board_name: str = ""            # RQ_UNIT_NAME from the unit's config.h, e.g. "Volunteer 1"   # where your car was when the unit was last parked near it
+    board_anchor: tuple | None = None   # where your car was when the unit was last parked near it
+    board_name: str = ""            # RQ_UNIT_NAME from the unit's config.h, e.g. "Volunteer 1"
 
 
 @dataclass
@@ -268,6 +268,13 @@ class World:
         self.reset()
 
     def reset(self):
+        # The map starts again: the Wokwi volunteer boards forget their crashes too. Otherwise a
+        # board keeps the old alert and, once it has mobile network, uploads it as a new crash.
+        push = getattr(self, "air_push", None)
+        if push:
+            for v in getattr(self, "vehicles", {}).values():
+                if v.board:
+                    push(v.id, "forget")
         self.t = self.clock()
         self.events: list = []
         self._seq = itertools.count()
@@ -979,7 +986,7 @@ class World:
                 v.board_anchor = (lat, lon)
                 v.pos = self._road_point_at_distance(lat, lon, v.board_km)
                 v.held, v.path = True, []
-                moved.append(f"{v.name[-8:]} {v.board_km:g} km")
+                moved.append(f"{v.board_name or v.name} {v.board_km:g} km")
         if moved:
             self._update_vehicle_geo()
             self._feed("volunteer", f"Volunteer units parked {where}: " + ", ".join(moved))
@@ -1048,7 +1055,9 @@ class World:
                 km, segs = self.net.path(v.pos, s.pos)
                 v.state, v.path, v.held = "responding", segs, False
                 v.speed_kmh = max(v.speed_kmh, 35.0)
-                self._feed("volunteer", f"{v.name} ACCEPTED on its button: driving {km:.1f} km to the crash")
+                p0 = self.popups.get((node, s.id))
+                how = "on the map (signed by its board)" if p0 is not None and p0.state == "asking" else "on its button"
+                self._feed("volunteer", f"{v.name} ACCEPTED {how}: driving {km:.1f} km to the crash")
             if s is not None:
                 p = self.popups.get((node, s.id))
                 if p is None:          # accepted a crash it heard only through a relay the map skipped

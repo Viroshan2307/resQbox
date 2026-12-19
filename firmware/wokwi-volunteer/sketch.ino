@@ -392,16 +392,17 @@ static void leds(double t) {
 // ------------------------------------------------------------------ setup / loop
 // RESET: forget every crash heard, every queued relay and confirmation; the map parks this
 // unit's car again near your car.
-static void reset_unit() {
+static void reset_unit(bool tell_map) {
     for (auto &i : inc) i = Incident();
     for (auto &q : pending) q.used = false;
     for (auto &c : confirms) c.used = false;
     relayed_n = 0; uploaded_n = 0; accepts_n = 0;
     focus = -1; beep_until = 0;
 #if RQ_USE_WIFI
-    mqtt_link.publish("vreset");
+    if (tell_map) mqtt_link.publish("vreset");
 #endif
-    Serial.println("[vol] RESET: all crashes forgotten, ready for the next one");
+    Serial.println(tell_map ? "[vol] RESET: all crashes forgotten, ready for the next one"
+                            : "[vol] the live map was reset: all crashes forgotten, ready for the next one");
 }
 
 void setup() {
@@ -493,7 +494,10 @@ void loop() {
     RqFrame f;
     while (mqtt_link.pop_ack(f)) on_station_ack(f.data, f.len);
     int what; uint32_t cdev; uint16_t cmsg;
-    if (mqtt_link.pop_cmd(what, cdev, cmsg)) map_answer(what, cdev, cmsg);
+    if (mqtt_link.pop_cmd(what, cdev, cmsg)) {
+        if (what == 3) reset_unit(false);
+        else map_answer(what, cdev, cmsg);
+    }
 #endif
 
     // radio out: delayed relays, confirmation rebroadcasts, gateway uploads
@@ -526,7 +530,7 @@ void loop() {
     if (r && !rst_down) { rst_down = true; rst_since = t; }
     else if (!r && rst_down) {
         rst_down = false;
-        if (t - rst_since > 0.03) reset_unit();
+        if (t - rst_since > 0.03) reset_unit(true);
     }
 
     leds(t);
