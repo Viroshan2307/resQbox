@@ -627,3 +627,38 @@ def test_map_reset_makes_the_wokwi_units_forget_their_crashes():
     src = (__import__("pathlib").Path(__file__).resolve().parents[1] / "firmware" / "wokwi-volunteer")
     assert '"forget"' in (src / "radio_mqtt.h").read_text()
     assert "reset_unit(false)" in (src / "sketch.ino").read_text()
+
+
+def test_slow_wokwi_box_crash_stays_where_the_car_is_and_is_heard():
+    """A slow Wokwi run asks for map GPS rarely, so its alert carries an old position. The car must
+    not jump there (the crash would land far from every car, LoRa heard by 0 vehicles)."""
+    w, T, pushed, to = _air_world()
+    unit = 0x5E000222
+    w.add_board(unit, 0.8, "volunteer 1")
+    car = w.vehicles[USER]
+    w.hardware_gps(); _run(w, T, 1)
+    assert w.hardware_hit()                       # impact: the car stops, units park around it
+    here = (car.lat, car.lon)
+    _run(w, T, 120)                               # a slow Wokwi countdown: no map GPS read meanwhile
+    assert not w.hardware_linked()
+    alert = _box_alert(w, T, here[0] + 0.05, here[1] + 0.05)     # stale GPS, ~7 km away
+    w.hardware_uplink(alert, via="MQTT", lora=False)
+    assert (car.lat, car.lon) == here
+    w.hardware_air_tx(alert, 0)
+    _run(w, T, 2)
+    assert any(f == alert for _, f in _rx(to, unit))
+    s = next(iter(w.sessions.values()))
+    assert any("heard directly by" in t and "by 0 " not in t for _, t in s.log)
+
+
+def test_units_get_their_new_position_before_they_hear_the_crash():
+    w, T, pushed, to = _air_world()
+    unit = 0x5E000333
+    w.add_board(unit, 0.8, "volunteer 1")
+    _run(w, T, 30)                    # your car drives on, away from where the unit was parked
+    to.clear()
+    assert w.hardware_hit()
+    assert to[unit] and to[unit][0].startswith("gps ")
+    lat, lon = map(float, to[unit][0].split()[1:3])
+    v = w.vehicles[unit]
+    assert abs(lat - v.lat) < 1e-5 and abs(lon - v.lon) < 1e-5
