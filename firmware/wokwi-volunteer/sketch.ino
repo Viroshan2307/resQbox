@@ -45,7 +45,9 @@ struct Incident {                 // one crash we heard about
     uint8_t flags = 0;
     uint8_t hops = 0;             // relays it went through before reaching us
     double heard_at = 0;
-    bool accepted = false;        // we pressed ACCEPT
+    bool accepted = false;        // we pressed ACCEPT (on the board or on the live map)
+    bool declined = false;        // Decline pressed on the live map
+    bool relayed = false;         // we passed it on to units further away
     uint32_t others[8]; int n_others = 0;   // other volunteers who accepted
     bool dispatched = false; uint8_t eta = 0;
     uint8_t alert[RQ_ALERT_LEN]; bool has_alert = false;
@@ -152,15 +154,15 @@ static Incident *find_inc(uint32_t dev, uint16_t msg, bool create) {
 
 // Relay at most once per message (and ACK status) every RQ_RELAY_HOLDOFF_S, below the hop limit,
 // after a short random wait so two relays do not talk over each other.
-static void maybe_relay(const uint8_t *p, size_t n, uint8_t hops) {
-    if (!air || hops + 1 >= max_hops) return;
+static bool maybe_relay(const uint8_t *p, size_t n, uint8_t hops) {
+    if (!air || hops + 1 >= max_hops) return false;
     uint8_t type = p[0], status = type == RQ_ACK ? p[11] : 0;
     uint32_t dev = rq_get32(p + 1); uint16_t msg = rq_get16(p + 5);
     double t = now_s();
     for (int i = 0; i < relayed_n; i++) {
         Seen &s = relayed[i];
         if (s.type == type && s.dev == dev && s.msg == msg && s.status == status) {
-            if (t - s.t < RQ_RELAY_HOLDOFF_S) return;
+            if (t - s.t < RQ_RELAY_HOLDOFF_S) return false;
             s.t = t;
             goto queue;
         }
@@ -171,8 +173,11 @@ queue:
     for (auto &q : pending) if (!q.used) {
         q.used = true; q.at = t + 0.3 + (esp_random() % 700) / 1000.0; q.hops = hops + 1;
         q.len = (uint8_t)n; memcpy(q.data, p, n);
-        return;
+        if (type == RQ_ALERT)
+            Serial.printf("[vol] RELAY: passing the alert from box %08lX on over LoRa (hop %u)\n", (unsigned long)dev, hops + 1);
+        return true;
     }
+    return false;
 }
 
 static void carry_accept(const uint8_t *p) {
@@ -191,7 +196,7 @@ static void on_heard(const uint8_t *p, size_t n, uint8_t hops) {
         (type == RQ_ACK && n != RQ_ACK_LEN) || type < RQ_ALERT || type > RQ_ACK) return;
     uint32_t dev = rq_get32(p + 1); uint16_t msg = rq_get16(p + 5);
     if (dev == me) return;                                  // our own Accept coming back
-    maybe_relay(p, n, hops);
+    bool relayed_now = maybe_relay(p, n, hops);
 
     if (type == RQ_ALERT) {
         // A volunteer cannot check a box's tag (it does not know the box's key); the ground
@@ -205,6 +210,7 @@ static void on_heard(const uint8_t *p, size_t n, uint8_t hops) {
         i->hops = hops;
         i->heard_at = now_s();
         memcpy(i->alert, p, n); i->has_alert = true;
+        if (relayed_now) i->relayed = true;
         if (fresh) {
             double d = have_fix ? dist_km(lat, lon, i->lat, i->lon) : -1;
             Serial.printf("[vol] CRASH ALERT from box %08lX (%s, %u relay hop%s): %.2f km %s. Press ACCEPT to help\n",
@@ -292,6 +298,23 @@ static void accept(Incident &i) {
     beep(0.2);
 }
 
+// Accept / Decline pressed for this unit on the live map: the board does it as if its own
+// button was pressed (only the board has its key, so only the board can sign the Accept).
+[[maybe_unused]] static void map_answer(int what, uint32_t dev, uint16_t msg) {
+    Incident *i = find_inc(dev, msg, false);
+    if (!i) { Serial.println("[vol] map answer for a crash this unit has not heard: ignored"); return; }
+    focus = i - inc;
+    if (what == 1 && !i->accepted) {
+        Serial.println("[vol] ACCEPT pressed on the live map");
+        i->declined = false;
+        accept(*i);
+    } else if (what == 2 && !i->accepted) {
+        i->declined = true;
+        beep_until = 0;
+        Serial.println("[vol] DECLINE pressed on the live map");
+    }
+}
+
 // ------------------------------------------------------------------ outputs
 static void draw(double t) {
     if (!oled_ok) return;
@@ -315,15 +338,16 @@ static void draw(double t) {
     } else {
         double d = have_fix ? dist_km(lat, lon, i->lat, i->lon) : -1;
         const char *dir = have_fix ? compass(lat, lon, i->lat, i->lon) : "";
-        oled.printf(i->accepted ? "GOING TO HELP\n" : (i->flags & RQ_F_MANUAL_SOS ? "SOS NEARBY!\n" : "CRASH NEARBY!\n"));
+        oled.printf(i->accepted ? "GOING TO HELP\n" : i->declined ? "DECLINED (map)\n" :
+                    (i->flags & RQ_F_MANUAL_SOS ? "SOS NEARBY!\n" : "CRASH NEARBY!\n"));
         oled.setTextSize(2);
         if (d >= 0) oled.printf("%.1fkm %s\n", d, dir); else oled.printf("? km\n");
         oled.setTextSize(1);
         if (i->dispatched) oled.printf("Ambulance ETA %u min\n", i->eta);
         else oled.printf("No ambulance yet\n");
         if (i->n_others) oled.printf("%d other vol. going\n", i->n_others);
-        else if (i->hops) oled.printf("(via %u relay hop%s)\n", i->hops, i->hops == 1 ? "" : "s");
-        else oled.printf("\n");
+        else if (i->hops) oled.printf("via %u hop%s%s\n", i->hops, i->hops == 1 ? "" : "s", i->relayed ? ", relayed" : "");
+        else oled.printf(i->relayed ? "Relayed it onward\n" : "\n");
         oled.printf(i->accepted ? "Drive carefully" : "ACCEPT = go help");
     }
     oled.display();
@@ -441,6 +465,8 @@ void loop() {
 #if RQ_USE_WIFI
     RqFrame f;
     while (mqtt_link.pop_ack(f)) on_station_ack(f.data, f.len);
+    int what; uint32_t cdev; uint16_t cmsg;
+    if (mqtt_link.pop_cmd(what, cdev, cmsg)) map_answer(what, cdev, cmsg);
 #endif
 
     // radio out: delayed relays, confirmation rebroadcasts, gateway uploads

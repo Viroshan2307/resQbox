@@ -13,7 +13,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![LoRa](https://img.shields.io/badge/LoRa-433%20MHz%20(SX1278)-6e40c9?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-146%20passing-2ea043?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-147%20passing-2ea043?style=flat-square)
 ![Status](https://img.shields.io/badge/stage-software%20%2B%20Wokwi%20firmware-orange?style=flat-square)
 
 [Live demo](https://resqbox-yt5s.onrender.com/?room=wokwi) ·
@@ -187,7 +187,7 @@ resQbox/
 │   ├── platformio.ini               Build the same firmware for the real board
 │   └── test/                        C tests: packets vs Python vectors, detector vs Python
 ├── scripts/                 Detection report, loss experiment, fake-alert test, test vectors
-├── tests/                   146 pytest tests
+├── tests/                   147 pytest tests
 ├── docs/images/             Screenshots and diagrams
 ├── docs/diagrams/           Source of the diagrams (HTML)
 ├── render.yaml · Procfile   One-click deploy to Render
@@ -381,10 +381,10 @@ Wokwi has no LoRa part, so the firmware's LoRa radio talks to a **shared simulat
 The **volunteer unit** (`firmware/wokwi-volunteer/`, ESP32 + OLED + buzzer + ACCEPT and RESET buttons + 2 LEDs):
 
 - stays parked its `RQ_START_KM` from your ★ car, wherever you move or drive the car and wherever it crashes (until you drag the unit somewhere yourself)
-- hears a crash alert by itself, beeps, and shows how far and which way it is: **"CRASH NEARBY 1.2 km NE"**. The map shows its screen too, but it is answered only on the board
-- **ACCEPT** sends a signed "volunteer accepted" packet over LoRa; the crash box shows **"Help coming (N vol)"** and the unit's car drives to the crash on the map
+- hears a crash alert by itself, beeps, and shows how far and which way it is: **"CRASH NEARBY 1.2 km NE"**. The map shows the same alert screen at the same time
+- **ACCEPT** (on the board, or Accept on its screen on the map: the map asks the board, which signs it) sends a signed "volunteer accepted" packet over LoRa; the crash box shows **"Help coming (N vol)"** and the unit's car drives to the crash on the map
 - **RESET** forgets every crash and parks the unit near your car again
-- **relays** alerts, reports, Accepts and confirmations once, with the hop limit, so an alert reaches units out of the box's range
+- **relays** alerts (the board says "relayed", the map shows the hop and the feed names the unit), reports, Accepts and confirmations once, with the hop limit, so an alert reaches units out of the box's range
 - **gateway:** if its car has mobile signal on the map (blue LED), it uploads what it carries to the ground station and rebroadcasts the station's signed confirmation over LoRa until the crash box hears it. Only that signed confirmation stops the box resending; an Accept only shows "help coming".
 
 **Run 1 crash box + 3 volunteers** (each in its own browser tab):
@@ -394,6 +394,8 @@ The **volunteer unit** (`firmware/wokwi-volunteer/`, ESP32 + OLED + buzzer + ACC
 3. Tabs 2, 3, 4: a new ESP32 project each, with the 8 files of `firmware/wokwi-volunteer/`. In each tab's `config.h` set **`RQ_START_KM`** to **1.0**, **4.0** and **8.0**, then press ▶. Each unit appears on the map as a car with a **green ring** and its own LoRa circle, that far from your car, named after the id on its screen (e.g. `Volunteer unit 5E3A91C4`). Drag it anywhere.
 4. Crash the box (accelX to −2 g, or click SOS). After the 15 s countdown: the 1 km unit beeps with the distance and direction; the 8 km unit hears it only through a relay (5 km range); a unit with signal uploads it (blue LED).
 5. Press **ACCEPT** on a unit: the box shows "Help coming", and the unit's car drives to the crash. When the station's confirmation comes back over LoRa, the box turns green.
+
+Tip: put each Wokwi tab in its own browser window (not hidden behind other tabs). Browsers slow down background tabs; a quiet unit stays on the map, drawn faded, and catches up when you look at it again.
 
 Everything is checked by tests: the units, the crash box and the map's cars hear each other only within range, an Accept must carry the unit's own tag, and the box is confirmed only when a radio actually delivers the confirmation (`tests/test_world_api.py`, `tests/test_firmware.py`).
 
@@ -502,7 +504,7 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 - 🔐 **Fake alerts: 4 / 4 rejected** (wrong key, altered location, unregistered device, truncated packet).
 - 🗺️ **Dead-zone rollover with the satellite blocked:** confirmed back at the car through the LoRa relay about **6 s after SEND NOW**.
 - ⏳ **Minutes saved** in sample runs: about **19 – 27 minutes** to alert. Golden-hour view: about **54 min** from crash to hospital with resQbox vs. about **81 min** without (based on the on-screen assumptions: 15 min until someone finds the crash, driving to signal at 40 km/h, 3 min call).
-- 🧪 **146 automated tests pass**, and the C packet code matches Python byte for byte.
+- 🧪 **147 automated tests pass**, and the C packet code matches Python byte for byte.
 - 📡 **Wokwi, 1 crash box + 3 volunteer units at 1, 4 and 8 km:** the 1 and 4 km units heard the alert directly, the 8 km unit only through a relay; an Accept reached the box ("Help coming"), and the station's confirmation came back over LoRa.
 
 ### Known limitations (reported honestly)

@@ -71,6 +71,7 @@ HW_DEVICES = {0xB0C5F001: "Wokwi black box (ESP32 firmware)"}
 HW_CRASH_TYPE = "hardware"
 BOARD_FIRST, BOARD_LAST = 0x5E000000, 0x5EFFFFFF   # ids of firmware volunteer units (Wokwi / ESP32)
 MAX_BOARDS = 8
+BOARD_ASLEEP_S = 25.0     # a unit silent this long: its Wokwi tab is probably in the background
 HW_LINK_S = 10.0          # the box counts as fitted in your car while it read the map GPS this recently
 
 
@@ -190,6 +191,7 @@ class World:
         self.hw_push = None           # callable(raw ack): delivers a confirmation to a real firmware box
         self.air_push = None          # callable(node id or None for the crash box, text): the shared air
         self.hw_air = False           # the crash box has its own LoRa radio on the air (newer firmware)
+        self.board_seen: dict[int, float] = {}   # unit id -> wall time of its last MQTT message
         self.hw_gps_t = None          # when the box last read its GPS from your car (None = never)
         self.road_source = "approximate (offline)"
         pts = routes
@@ -686,7 +688,15 @@ class World:
         if p is None or p.state not in ("pending", "standby"):
             raise ValueError("no open request for this vehicle")
         if self.vehicles[vid].board:
-            raise ValueError("this is a real volunteer unit: press ACCEPT on its Wokwi board")
+            # a real unit signs its own Accept: the map asks the board, the board sends it over LoRa
+            s = self.sessions[sid]
+            v = self.vehicles[vid]
+            if self.air_push:
+                self.air_push(vid, f"{'accept' if accept else 'decline'} {s.device:08X} {s.msg_id}")
+            p.state = "accepted" if accept else "declined"
+            self._feed("volunteer", f"{v.name}: {'Accept' if accept else 'Decline'} pressed on the map, sent to its Wokwi board"
+                                    + (" (it signs the Accept and sends it over LoRa)" if accept else ""))
+            return
         v, s = self.vehicles[vid], self.sessions[sid]
         if not accept:
             p.state = "declined"
@@ -724,6 +734,8 @@ class World:
         res = self.gs.ingest(raw, path)
         ptype, dev, msg, _ = peek_header(raw)
         s = self._session_by(dev, msg) if ptype is not PacketType.ACK else None
+        if s and s.hardware and not res.get("ok") and ptype is PacketType.ALERT:
+            self._hw_rejected(res)
         if s and res.get("ok") and ptype is PacketType.ALERT:
             if s.t_station is None:
                 s.t_station = self.t
@@ -807,11 +819,11 @@ class World:
             return self.gs.ingest(raw, path)            # logs the rejection
         key = self.gs.keys.get(dev)
         if dev not in HW_DEVICES or key is None:
-            return self.gs.reject(raw, path, f"device {dev:08X} is not a registered firmware box")
+            return self._hw_rejected(self.gs.reject(raw, path, f"device {dev:08X} is not a registered firmware box"))
         try:
             pkt = decode(raw, key)
         except (IntegrityError, ValueError):
-            return self.gs.ingest(raw, path)            # logs "bad integrity tag" / malformed
+            return self._hw_rejected(self.gs.ingest(raw, path))   # logs "bad integrity tag" / malformed
         if ptype is PacketType.ACK:
             return self.gs.reject(raw, path, "a black box does not send confirmations")
         s = next((x for x in self.sessions.values() if x.hardware and x.device == dev and x.msg_id == msg), None)
@@ -831,6 +843,12 @@ class World:
                "path": "mobile network" if s.in_network else "satellite + LoRa"}
         if s.state == "confirmed" and s.ack_raw:
             res["ack_hex"] = s.ack_raw.hex()
+        return res
+
+    def _hw_rejected(self, res: dict) -> dict:
+        """Say on the map why a packet from the Wokwi box was not taken (otherwise it looks like nothing happened)."""
+        if not res.get("ok"):
+            self._feed("info", f"Ground station REJECTED a packet from the Wokwi black box: {res.get('reason', '?')}")
         return res
 
     def _hw_transmit(self, s: Session, raw: bytes, ptype: PacketType, lora: bool = True):
@@ -1001,6 +1019,13 @@ class World:
                 self._feed("volunteer", f"{v.name} ACCEPTED on its button: driving {km:.1f} km to the crash")
             if s is not None and (node, s.id) in self.popups:
                 self.popups[(node, s.id)].state = "accepted"
+        if hops > 0 and dev != node:          # the unit relayed what it heard
+            key = (ptype, dev, msg, raw[11] if ptype is PacketType.ACK else 0)
+            first = key not in v.relayed
+            v.relayed[key] = self.t
+            v.relays_done += 1
+            if first and ptype is PacketType.ALERT:
+                self._feed("relay", f"{v.name} relayed the crash alert over LoRa (hop {hops})")
         self._lora_broadcast(v.lat, v.lon, [raw], exclude=node, hops=max(0, int(hops)))
         return True
 
@@ -1224,6 +1249,7 @@ class World:
             "user_in_network": user.in_network if user else True,
             "vehicles": [{"id": v.id, "name": v.name, "kind": v.kind, "lat": v.lat, "lon": v.lon,
                           "heading": v.heading, "state": v.state, "in_network": v.in_network, "is_user": v.is_user, "board": v.board,
+                          "asleep": v.board and time.time() - self.board_seen.get(v.id, time.time()) > BOARD_ASLEEP_S,
                           "speed": v.speed_kmh, "held": v.held, "carrying": len(v.carry), "relaying": len(v.confirmations)}
                          for v in self.vehicles.values()],
             "sessions": [{**{k: getattr(s, k) for k in (

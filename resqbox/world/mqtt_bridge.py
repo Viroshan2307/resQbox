@@ -66,8 +66,11 @@ class MqttBridge:
         self.boxes: dict[str, float] = {}     # room -> when its box last spoke (monotonic s)
         self.box_air: set[str] = set()        # rooms whose box has its own LoRa radio
         self.nodes: dict[tuple[str, int], list] = {}   # (room, id) -> [last seen, km asked for]
+        self.last_box: dict[str, str] = {}    # room -> what happened to the box's last packet (for /healthz)
+        self.errors: list[str] = []           # last few errors while handling a message (for /healthz)
 
-    BOX_TIMEOUT_S = 60.0
+    BOX_TIMEOUT_S = 60.0       # the box: stop sending it map GPS
+    NODE_TIMEOUT_S = 600.0     # a unit stays on the map this long without a word (Wokwi slows background tabs)
     GPS_EVERY_S = 1.0
 
     def start(self):
@@ -91,9 +94,20 @@ class MqttBridge:
             return
         text = msg.payload.decode("ascii", "replace").strip()[:600]
         if len(parts) == 4:
-            self.loop.call_soon_threadsafe(self._handle, parts[2], text)
+            self.loop.call_soon_threadsafe(self._safe, self._handle, parts[2], text)
         elif len(parts) == 6 and parts[3] == "n" and NODE_RE.fullmatch(parts[4]):
-            self.loop.call_soon_threadsafe(self._handle_node, parts[2], int(parts[4], 16), text)
+            self.loop.call_soon_threadsafe(self._safe, self._handle_node, parts[2], int(parts[4], 16), text)
+
+    def _safe(self, fn, *args):
+        """One bad message must never stop the others; say what went wrong (Render log, /healthz, map feed)."""
+        try:
+            fn(*args)
+        except Exception as e:      # pragma: no cover (logged)
+            log.exception("MQTT message %r failed", str(args[-1])[:60])
+            self.errors = (self.errors + [f"{type(e).__name__}: {e}"[:160]])[-5:]
+            world = self.rooms.get(args[0])
+            if world is not None:
+                world._feed("info", f"Server error while handling a Wokwi message: {type(e).__name__}: {e}"[:200])
 
     # event loop (same thread as the simulation) --------------------------------
     def _gps_tick(self):
@@ -118,7 +132,7 @@ class MqttBridge:
                 self.client.publish(f"resqbox/v1/{room}/down", "gps %.6f %.6f %.1f" % fix)
         for (room, node), (seen, km) in list(self.nodes.items()):
             world = self.rooms.get(room)
-            if now - seen > self.BOX_TIMEOUT_S:
+            if now - seen > self.NODE_TIMEOUT_S:
                 del self.nodes[(room, node)]
                 if world is not None:
                     world.board_gone(node)
@@ -169,14 +183,21 @@ class MqttBridge:
             if world is not None:
                 self._wire(world, room)
                 world.add_board(node, km)
+                world.board_seen[node] = time.time()
             return
         if (room, node) not in self.nodes:
             self.client.publish(down, "who")          # server restarted: please say vhello again
             return
         self.nodes[(room, node)][0] = time.monotonic()
         world = self.rooms.get(room)
-        if world is None or node not in world.vehicles:
+        if world is None:
             return
+        if node not in world.vehicles:          # map was reset: put the unit back at once
+            self._wire(world, room)
+            world.add_board(node, self.nodes[(room, node)][1])
+        if node not in world.vehicles:
+            return
+        world.board_seen[node] = time.time()
         self._wire(world, room)
         if text.startswith("tx "):
             t = self._tx(text)
@@ -242,6 +263,8 @@ class MqttBridge:
             return
         self._wire(world, room)
         res = world.hardware_uplink(raw, via="MQTT", lora=not world.hw_air)
+        self.last_box[room] = (f"{time.strftime('%H:%M:%S')} UTC {raw.hex()[:8]}.. "
+                               + ("ok" if res.get("ok") else f"REJECTED: {res.get('reason', '?')}"))
         if res.get("ack_hex"):
             self.client.publish(down, f"ack {res['ack_hex']}")
         elif not res.get("ok"):

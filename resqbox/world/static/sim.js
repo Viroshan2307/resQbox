@@ -75,7 +75,7 @@ async function fetchRealRoads() {
 }
 
 function vehIcon(v) {
-  const cls = ["veh", v.is_user ? "user" : "", v.board ? "board" : "", v.state, v.carrying ? "carry" : "", v.held ? "held" : ""].join(" ");
+  const cls = ["veh", v.is_user ? "user" : "", v.board ? "board" : "", v.asleep ? "asleep" : "", v.state, v.carrying ? "carry" : "", v.held ? "held" : ""].join(" ");
   return L.divIcon({ className: "", html: `<div class="vwrap"><div class="${cls}">${ICON[v.kind] || "🚗"}</div></div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
 }
 
@@ -83,7 +83,7 @@ function drawWorld() {
   const seen = new Set();
   W.vehicles.forEach((v) => {
     seen.add(v.id);
-    const key = [v.state, v.is_user, v.carrying > 0, v.kind, v.held].join("|");
+    const key = [v.state, v.is_user, v.carrying > 0, v.kind, v.held, v.asleep].join("|");
     let m = markers[v.id];
     if (!m) {
       const drag = !!(v.is_user || v.board);
@@ -96,7 +96,7 @@ function drawWorld() {
     } else if (!m._drag) m.setLatLng([v.lat, v.lon]);
     if ((v.is_user || v.board) && m.dragging) { if (v.state === "driving") m.dragging.enable(); else m.dragging.disable(); }
     if (m._k !== key) { m.setIcon(vehIcon(v)); m._k = key; }
-    m.bindTooltip(`${esc(v.name)}${v.board ? "<br><b>real ESP32 firmware (Wokwi)</b>, drag to move" : ""}<br>${v.state}${v.state === "driving" ? `, ${Math.round(v.speed)} km/h` : ""}<br>${v.in_network ? "mobile signal" : "<b>no mobile signal</b>"}${v.carrying ? "<br>carrying an alert copy" : ""}${v.relaying ? "<br>broadcasting station confirmation" : ""}`);
+    m.bindTooltip(`${esc(v.name)}${v.board ? "<br><b>real ESP32 firmware (Wokwi)</b>, drag to move" + (v.asleep ? "<br><b>its Wokwi tab is quiet</b> (background tab? click it)" : "") : ""}<br>${v.state}${v.state === "driving" ? `, ${Math.round(v.speed)} km/h` : ""}<br>${v.in_network ? "mobile signal" : "<b>no mobile signal</b>"}${v.carrying ? "<br>carrying an alert copy" : ""}${v.relaying ? "<br>broadcasting station confirmation" : ""}`);
   });
   Object.keys(markers).forEach((id) => { if (!seen.has(+id)) { L_.dyn.removeLayer(markers[id]); delete markers[id]; } });
   // LoRa reach around active crashes
@@ -161,8 +161,8 @@ function drawPopups() {
       <div>${p.hops === 0 ? "📶 heard directly from the crashed car" : `📶 heard via ${p.hops} relay hop${p.hops > 1 ? "s" : ""}`}</div>
       <div>${p.relaying ? "📡 relaying automatically to vehicles further away" : "📡 relay: not needed / hop limit reached"}</div>
       <div>${p.carry === "uploaded" ? "✔ alert copy uploaded to the station" : p.carry === "carrying" ? (p.in_network ? "✉ uploading alert copy…" : "✉ carrying alert copy until mobile signal returns") : ""}</div>
-      ${p.state === "pending" ? (p.board ? `<div class="muted">Real ESP32 unit: it beeps and shows this on its own screen. Press <b>ACCEPT</b> on its Wokwi board to help.</div>` : `<div class="muted">Relaying happens automatically. Accept = you drive to help.</div>`) : ""}</div>`;
-    const btns = p.state === "pending" && !p.board
+      ${p.state === "pending" ? (p.board ? `<div class="muted">Real ESP32 unit: its Wokwi board beeps and shows this too. Accept here or on the board: both show it.</div>` : `<div class="muted">Relaying happens automatically. Accept = you drive to help.</div>`) : ""}</div>`;
+    const btns = p.state === "pending"
       ? `<div class="btns"><button class="go" data-ans="${k}:1">Accept</button><button data-ans="${k}:0">Decline</button></div>`
       : `<div class="btns"><button data-dismiss="${k}">Close</button></div>`;
     return `<div class="dev"><div class="hd"><span>resQbox volunteer unit${p.board ? " (Wokwi)" : ""}</span><span>LoRa</span></div><div class="small" style="color:#c9d1d9">${esc(p.vehicle)}</div><div class="scr">${body}${relayInfo}</div>${btns}</div>`;
