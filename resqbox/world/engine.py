@@ -35,6 +35,7 @@ CELL_LATENCY_S = 1.0          # alert over mobile data when there IS coverage
 UPLOAD_LATENCY_S = 1.0        # store-and-forward upload once a vehicle reaches coverage
 CONFIRM_REPEAT_S = 5.0        # carriers rebroadcast the station's confirmation this often...
 CONFIRM_REPEAT_FOR_S = 120.0  # ...for this long
+ANSWER_RESEND_S = 4.0         # a vehicle carrying the confirmation answers the box's resends at most this often
 POPUP_TIMEOUT_S = 60.0
 MAX_RETRIES = 60
 AMBULANCE_KMH = 40.0          # average on a hill road (assumption), used for ETA and movement
@@ -90,6 +91,7 @@ class Vehicle:
     carry: dict = field(default_factory=dict)      # (dev, msg) -> [raw packets] for store and forward
     uploaded: set = field(default_factory=set)
     confirmations: dict = field(default_factory=dict)   # (dev, msg) -> (ack raw, until_t, next_t)
+    acks: dict = field(default_factory=dict)            # (dev, msg) -> [station confirmation, last answered t]
     lat: float = 0.0
     lon: float = 0.0
     heading: float = 0.0
@@ -650,6 +652,7 @@ class World:
             if not any(peek_header(p)[0] == ptype for p in lst):
                 lst.append(raw)
             if ptype is PacketType.ALERT:
+                self._answer_resend(v, dev, msg)
                 s = self._session_by(dev, msg)
                 if s and (vid, s.id) not in self.popups and v.kind != "ambulance":
                     a = decode(raw, None)
@@ -663,6 +666,8 @@ class World:
             s = self._session_by(dev, msg)
             if s and s.vehicle_id == vid:       # the crashed box hearing something about itself
                 self._box_ack(s, raw, via="LoRa")
+            elif k.status == AckStatus.DISPATCHED:
+                v.acks.setdefault((dev, msg), [raw, -1e9])   # carry it: answer the box's next resend with it
             elif k.status == AckStatus.VOLUNTEER_ACCEPTED:
                 s2 = self._session_by(k.responder_id, msg)
                 if v.state != "crashed":
@@ -680,6 +685,21 @@ class World:
                     p = self.popups.get((vid, s2.id)) if s2 else None
                     if p and p.state == "pending":
                         p.state = "standby"
+
+    def _answer_resend(self, v: Vehicle, dev: int, msg: int):
+        """The box is still resending although this vehicle carries the station's confirmation for it
+        (the gateway that got it is far away, outside the dead zone): pass the confirmation back."""
+        a = v.acks.get((dev, msg))
+        if a is None and (dev, msg) in v.confirmations:
+            a = v.acks[(dev, msg)] = [v.confirmations[(dev, msg)][0], -1e9]
+        if a is None or v.state == "crashed" or self.t - a[1] < ANSWER_RESEND_S:
+            return
+        a[1] = self.t
+        s = self._session_by(dev, msg)
+        if s and s.state == "sending":
+            self._feed("relay", f"{v.name} heard {self.vehicles[s.vehicle_id].name} still resending and passes it "
+                                f"the station's confirmation over LoRa")
+        self._at(self.rng.uniform(0.2, 0.6), "lora_relay", vid=v.id, raw=a[0], hops=0)
 
     def _session_by(self, dev, msg) -> Session | None:
         for s in self.sessions.values():

@@ -50,6 +50,8 @@ struct Incident {                 // one crash we heard about
     bool relayed = false;         // we passed it on to units further away
     uint32_t others[8]; int n_others = 0;   // other volunteers who accepted
     bool dispatched = false; uint8_t eta = 0;
+    uint8_t ack[RQ_ACK_LEN]; bool has_ack = false;   // the station's signed confirmation, once we have it
+    double ack_sent_at = -1e9;    // last time we answered the box's resend with it
     uint8_t alert[RQ_ALERT_LEN]; bool has_alert = false;
     uint8_t report[RQ_REPORT_LEN]; bool has_report = false;
 };
@@ -211,6 +213,18 @@ static void on_heard(const uint8_t *p, size_t n, uint8_t hops) {
         i->heard_at = now_s();
         memcpy(i->alert, p, n); i->has_alert = true;
         if (relayed_now) i->relayed = true;
+        // The box is still resending although the station already confirmed it: it never heard the
+        // confirmation (the gateway that got it is far away, outside the dead zone). Answer the
+        // resend with the confirmation we carry, so the box stops and shows its green LED.
+        if (!fresh && i->has_ack && now_s() - i->ack_sent_at > 4) {
+            i->ack_sent_at = now_s();
+            for (auto &q : pending) if (!q.used) {
+                q.used = true; q.at = now_s() + 0.2 + (esp_random() % 400) / 1000.0; q.hops = 0;
+                q.len = RQ_ACK_LEN; memcpy(q.data, i->ack, RQ_ACK_LEN);
+                Serial.printf("[vol] box %08lX is still resending: passing it the station's confirmation\n", (unsigned long)dev);
+                break;
+            }
+        }
         if (fresh) {
             double d = have_fix ? dist_km(lat, lon, i->lat, i->lon) : -1;
             Serial.printf("[vol] CRASH ALERT from box %08lX (%s, %u relay hop%s): %.2f km %s. Press ACCEPT to help\n",
@@ -227,6 +241,7 @@ static void on_heard(const uint8_t *p, size_t n, uint8_t hops) {
         uint32_t responder = rq_get32(p + 13);
         if (status == RQ_ACK_DISPATCHED) {
             Incident *i = find_inc(dev, msg, false);
+            if (i && !i->has_ack) { memcpy(i->ack, p, RQ_ACK_LEN); i->has_ack = true; }
             if (i && !i->dispatched) {
                 i->dispatched = true; i->eta = eta;
                 Serial.printf("[vol] station confirmed crash %08lX: ambulance dispatched, ETA %u min\n", (unsigned long)dev, eta);
@@ -256,7 +271,10 @@ static void on_heard(const uint8_t *p, size_t n, uint8_t hops) {
     memcpy(slot->pkt, p, n);
     Serial.printf("[vol] GATEWAY: station confirmed crash %08lX, broadcasting it over LoRa\n", (unsigned long)dev);
     Incident *i = find_inc(dev, msg, false);
-    if (i && !i->dispatched && p[11] == RQ_ACK_DISPATCHED) { i->dispatched = true; i->eta = p[12]; }
+    if (i && p[11] == RQ_ACK_DISPATCHED) {
+        if (!i->has_ack) { memcpy(i->ack, p, RQ_ACK_LEN); i->has_ack = true; }
+        if (!i->dispatched) { i->dispatched = true; i->eta = p[12]; }
+    }
 }
 
 // ------------------------------------------------------------------ gateway upload
@@ -335,6 +353,10 @@ static void draw(double t) {
 #if RQ_USE_WIFI
         oled.printf("%s\n", mqtt_link.status());
 #endif
+#if RQ_USE_WIFI
+        if (mqtt_link.map_quiet()) oled.printf("MAP LINK LOST");
+        else
+#endif
         oled.printf("Listening for crashes");
     } else {
         double d = have_fix ? dist_km(lat, lon, i->lat, i->lon) : -1;
@@ -349,6 +371,10 @@ static void draw(double t) {
         if (i->n_others) oled.printf("%d other vol. going\n", i->n_others);
         else if (i->hops) oled.printf("via %u hop%s%s\n", i->hops, i->hops == 1 ? "" : "s", i->relayed ? ", relayed" : "");
         else oled.printf(i->relayed ? "Relayed it onward\n" : "\n");
+#if RQ_USE_WIFI
+        if (mqtt_link.map_quiet()) oled.printf("MAP LINK LOST");
+        else
+#endif
         oled.printf(i->accepted ? "Drive carefully" : "ACCEPT = go help");
     }
     oled.display();

@@ -322,3 +322,29 @@ def test_box_eta_matches_station_eta():
     sess = next(x for x in snap["sessions"] if x["id"] == s.id)
     amb = next(a for a in snap["ambulances"] if a["session_id"] == s.id)
     assert sess["eta_live"] == amb["eta_min"] and sess["eta_live"] < s.eta_min
+
+
+def test_vehicle_carrying_the_confirmation_answers_the_box_resend():
+    """The gateway that got the station's confirmation is far away: a vehicle near the crash that
+    carries it passes it back when it hears the box resend, so the box stops resending."""
+    w = make_world(seed=4)
+    park(w, USER, "R1", 0.72)
+    w.sat.blocked = True
+    s = w.crash(USER, "impact")
+    w.send_now(s.id)
+    run(w, 1)
+    near = [v for v in w.vehicles.values() if v.id != USER and not v.board
+            and distance_km(s.lat, s.lon, v.lat, v.lon) <= w.lora_range_km * 0.8]
+    assert near, "need a vehicle in LoRa reach for this test"
+    for v in w.vehicles.values():          # nobody uploads: only the carried confirmation can stop it
+        v.in_network = False
+    for v in near:
+        v.speed_kmh, v.held = 0, True
+    alert, _ = w._packets(s)
+    res = w.gs.ingest(alert, "relay:far gateway")
+    ack = bytes.fromhex(res["ack_hex"])
+    near[0].acks[(s.device, s.msg_id)] = [ack, -1e9]
+    assert s.state == "sending"
+    run(w, w.timers.retry_s + 3)
+    assert s.state == "confirmed"
+    assert any("still resending" in text for _, _, text in w.feed)

@@ -95,6 +95,8 @@ public:
     volatile bool who = false;            // the server lost us (restart): say hello again
 
     bool server_ok() const { return srv_time != 0 && mqtt_ok; }
+    // Nothing from the server for 15 s although it answered before (Wokwi tab paused, broker hiccup).
+    bool map_quiet() const { return srv_time != 0 && (uint32_t)(millis() - last_rx_ms) > 15000; }
     uint32_t node() const { return node_id == RQ_NODE_AUTO ? 0 : node_id; }   // 0 until known
     const char *status() const { return stat; }
     uint32_t network_time() const {
@@ -117,7 +119,10 @@ private:
     volatile int cmd = 0; volatile uint32_t cmd_dev = 0; volatile uint16_t cmd_msg = 0;
     volatile double gps_lat = 0, gps_lon = 0, gps_kmh = 0;
     volatile bool gps_fresh = false;
+    volatile uint32_t last_rx_ms = 0;     // when the server last sent us anything
     int connects = 0;
+    bool quiet_said = false;
+    uint32_t quiet_at = 0;
     static RqMqttLink *self_;
 
     static void task_entry(void *self) { static_cast<RqMqttLink *>(self)->run(); }
@@ -129,6 +134,7 @@ private:
         if (len >= sizeof msg) return;
         memcpy(msg, payload, len); msg[len] = 0;
         RqMqttLink *me = self_;
+        me->last_rx_ms = millis();
         if (!strncmp(msg, "time ", 5)) {
             bool first = me->srv_time == 0;
             me->srv_time = strtoul(msg + 5, nullptr, 10);
@@ -245,8 +251,25 @@ private:
         uint32_t next_hello = millis() + 15000, next_live = millis() + 10000;
         for (;;) {
             if (!mqtt.connected()) connect_mqtt();
+            // PubSubClient reads only ONE message per loop(). Wokwi runs slower than real time, so
+            // with map GPS every second a backlog grew and alerts / map Accepts reached the board
+            // late. Read everything that is waiting before doing anything else.
             mqtt.loop();
-            if ((!srv_time || who) && (int32_t)(millis() - next_hello) >= 0) {   // server asleep / restarted
+            for (int k = 0; k < 24 && net.available() > 0; k++) mqtt.loop();
+            if (map_quiet() && !quiet_said) {
+                quiet_said = true;
+                Serial.println("[mqtt] MAP LINK LOST: nothing from the server for 15 s, reconnecting");
+                set_status("Map link lost");
+                quiet_at = millis();
+                mqtt.disconnect();          // connect_mqtt() runs next round and says hello again
+                continue;
+            }
+            if (quiet_said && (int32_t)(last_rx_ms - quiet_at) > 0) {   // heard from the server again
+                quiet_said = false;
+                Serial.println("[mqtt] map link back");
+                set_status("MQTT + server ok");
+            }
+            if ((!srv_time || who || quiet_said) && (int32_t)(millis() - next_hello) >= 0) {   // server asleep / restarted
                 who = false;
                 mqtt.publish(up, hello_msg);
                 next_hello = millis() + 15000;
@@ -256,7 +279,7 @@ private:
                 next_live = millis() + 10000;
             }
             RqMsg m;
-            if (xQueueReceive(txq, &m, pdMS_TO_TICKS(50)) == pdTRUE) {
+            if (xQueueReceive(txq, &m, pdMS_TO_TICKS(10)) == pdTRUE) {
                 bool ok = mqtt.publish(up, m.s);
                 if (strlen(m.s) > 40) Serial.printf("[mqtt] %.*s.. -> %s\n", 12, m.s, ok ? "published" : "FAILED");
                 else Serial.printf("[mqtt] %s -> %s\n", m.s, ok ? "published" : "FAILED");

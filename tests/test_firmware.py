@@ -118,3 +118,18 @@ def test_sketch_types_declared_before_first_function(sketch):
         for name, at in types.items():
             if re.search(rf"\b{name}\b", sig):
                 assert at < first, f"{sketch}: {name} (line {at+1}) is used by line {i+1} but declared after the first function (line {first+1})"
+
+
+def test_mqtt_link_reads_every_waiting_message_and_notices_a_lost_map():
+    # PubSubClient reads one message per loop(): drain the socket so the map's alerts and
+    # Accepts don't queue up behind GPS updates in a slow Wokwi simulation.
+    src = (FW / "wokwi" / "radio_mqtt.h").read_text()
+    assert "net.available() > 0; k++) mqtt.loop();" in src
+    assert "bool map_quiet()" in src and "MAP LINK LOST" in src
+    vol = (FW / "wokwi-volunteer" / "sketch.ino").read_text()
+    assert vol.count("mqtt_link.map_quiet()") >= 2       # shown on the OLED
+
+
+def test_volunteer_unit_answers_a_resend_with_the_confirmation_it_carries():
+    vol = (FW / "wokwi-volunteer" / "sketch.ino").read_text()
+    assert "i->has_ack" in vol and "still resending" in vol
