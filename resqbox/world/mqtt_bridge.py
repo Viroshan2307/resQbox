@@ -69,7 +69,7 @@ class MqttBridge:
         self.last_box: dict[str, str] = {}    # room -> what happened to the box's last packet (for /healthz)
         self.errors: list[str] = []           # last few errors while handling a message (for /healthz)
 
-    BOX_TIMEOUT_S = 60.0       # the box: stop sending it map GPS
+    BOX_TIMEOUT_S = 300.0      # the box: stop sending it map GPS (a slow Wokwi run talks rarely)
     NODE_TIMEOUT_S = 600.0     # a unit stays on the map this long without a word (Wokwi slows background tabs)
     GPS_EVERY_S = 1.0
 

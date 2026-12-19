@@ -990,6 +990,10 @@ class World:
         if moved:
             self._update_vehicle_geo()
             self._feed("volunteer", f"Volunteer units parked {where}: " + ", ".join(moved))
+            if self.air_push:     # tell the boards at once, so the crash they hear next shows the right distance
+                for v in self.vehicles.values():
+                    if v.board and v.board_anchor == (lat, lon):
+                        self.air_push(v.id, "gps %.6f %.6f %.1f %d %.1f %d" % self.board_gps(v.id))
 
     def board_reset(self, node: int):
         """RESET on a volunteer unit: it forgets its crashes, and its car parks again its
@@ -1142,8 +1146,7 @@ class World:
         hw_crashed = {x.vehicle_id for x in self.sessions.values() if x.hardware}
         v = next((x for x in self.vehicles.values()
                   if x.is_user and (x.state != "crashed" or x.id in hw_crashed)), None)
-        if v is not None and v.state == "driving":
-            self._place_boards(v.lat, v.lon, "around the crash")
+        was_driving = v is not None and v.state == "driving"
         if v is None:
             v = self.vehicles.get(dev) or self.add_vehicle(dev, HW_DEVICES[dev], "car", pos, 1, 0.0)
         label = f"{v.name} (real ESP32 black box)" if v.is_user else HW_DEVICES[dev]
@@ -1151,10 +1154,15 @@ class World:
         for p in [k for k in self.popups if k[0] == v.id]:
             del self.popups[p]
         v.cruise_kmh = v.speed_kmh or getattr(v, "cruise_kmh", 40.0)
-        if not (v.is_user and self.hardware_linked()):
-            v.pos = pos          # box not reading the map: put the car where its own GPS says
+        if not (v.is_user and (self.hardware_linked() or self.hw_air)):
+            # Box not reading the map: put the car where its own GPS says. A box on the shared air
+            # always reads the map, even when a slow Wokwi run has not asked for a fix lately;
+            # moving the car then put the crash far from the cars around it (LoRa heard by 0).
+            v.pos = pos
         v.state, v.speed_kmh, v.held, v.path = "crashed", 0.0, True, []
         self._update_vehicle_geo()
+        if was_driving:
+            self._place_boards(v.lat, v.lon, "around the crash")   # where the crash really is
         sid = next(self._sid)
         s = Session(sid, v.id, dev, HW_CRASH_TYPE, self.t, a.lat, a.lon, Pos(v.pos.route, v.pos.s),
                     in_network=v.in_network, flags=int(a.flags), msg_id=a.msg_id,
