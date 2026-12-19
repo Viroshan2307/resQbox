@@ -616,3 +616,14 @@ def test_parked_unit_drives_when_released():
     lat, lon = v.lat, v.lon
     _run(w, T, 10)
     assert v.speed_kmh > 0 and distance_km(lat, lon, v.lat, v.lon) > 0.01
+
+
+def test_map_reset_makes_the_wokwi_units_forget_their_crashes():
+    # Otherwise a unit keeps the old alert and uploads it as a new crash once it has network.
+    w, T, pushed, to = _air_world()
+    w.add_board(0x5E000111, 1.0, "Volunteer 1")
+    w.reset()
+    assert to.get(0x5E000111, [])[-1] == "forget"
+    src = (__import__("pathlib").Path(__file__).resolve().parents[1] / "firmware" / "wokwi-volunteer")
+    assert '"forget"' in (src / "radio_mqtt.h").read_text()
+    assert "reset_unit(false)" in (src / "sketch.ino").read_text()

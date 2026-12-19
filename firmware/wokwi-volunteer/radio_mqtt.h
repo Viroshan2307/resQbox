@@ -76,7 +76,8 @@ public:
     }
     bool pop_ack(RqFrame &f) { return ackq && xQueueReceive(ackq, &f, 0) == pdTRUE; }
     bool pop_air(RqAirFrame &f) { return airq && xQueueReceive(airq, &f, 0) == pdTRUE; }
-    // Volunteer unit: Accept / Decline pressed on the live map for a crash (1 = accept, 2 = decline).
+    // Volunteer unit: Accept / Decline pressed on the live map for a crash (1 = accept, 2 = decline),
+    // 3 = the map was reset (forget every crash).
     bool pop_cmd(int &what, uint32_t &dev, uint16_t &msg) {
         if (!cmd) return false;
         what = cmd; dev = cmd_dev; msg = cmd_msg; cmd = 0;
@@ -164,6 +165,8 @@ private:
             if (sscanf(msg + (acc ? 7 : 8), "%lx %u", &d, &m) == 2) {
                 me->cmd_dev = (uint32_t)d; me->cmd_msg = (uint16_t)m; me->cmd = acc ? 1 : 2;
             }
+        } else if (!strcmp(msg, "forget")) {          // the live map was reset: forget all crashes
+            me->cmd = 3;
         } else if (!strcmp(msg, "who")) {
             me->who = true;
         } else if (!strncmp(msg, "rej ", 4)) {
