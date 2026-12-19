@@ -99,7 +99,8 @@ class Vehicle:
     board: bool = False             # a real firmware volunteer unit (Wokwi / ESP32) on the shared air
     board_km: float = 1.0           # a unit stays parked this far from your ★ car (its RQ_START_KM) ...
     board_follow: bool = True       # ... until you drag it somewhere yourself
-    board_anchor: tuple | None = None   # where your car was when the unit was last parked near it
+    board_anchor: tuple | None = None
+    board_name: str = ""            # RQ_UNIT_NAME from the unit's config.h, e.g. "Volunteer 1"   # where your car was when the unit was last parked near it
 
 
 @dataclass
@@ -685,7 +686,8 @@ class World:
 
     def answer_popup(self, vid: int, sid: int, accept: bool):
         p = self.popups.get((vid, sid))
-        if p is None or p.state not in ("pending", "standby"):
+        ok = ("pending", "standby", "asking") if vid in self.vehicles and self.vehicles[vid].board else ("pending", "standby")
+        if p is None or p.state not in ok:
             raise ValueError("no open request for this vehicle")
         if self.vehicles[vid].board:
             # a real unit signs its own Accept: the map asks the board, the board sends it over LoRa
@@ -693,9 +695,11 @@ class World:
             v = self.vehicles[vid]
             if self.air_push:
                 self.air_push(vid, f"{'accept' if accept else 'decline'} {s.device:08X} {s.msg_id}")
-            p.state = "accepted" if accept else "declined"
+            p.state = "asking" if accept else "declined"
+            quiet = time.time() - self.board_seen.get(vid, time.time()) > BOARD_ASLEEP_S
             self._feed("volunteer", f"{v.name}: {'Accept' if accept else 'Decline'} pressed on the map, sent to its Wokwi board"
-                                    + (" (it signs the Accept and sends it over LoRa)" if accept else ""))
+                                    + (" (it signs the Accept and sends it over LoRa)" if accept else "")
+                                    + (". Its Wokwi tab is quiet: open it, or the board can't answer" if quiet else ""))
             return
         v, s = self.vehicles[vid], self.sessions[sid]
         if not accept:
@@ -905,19 +909,23 @@ class World:
     def board_id_ok(self, node: int) -> bool:
         return BOARD_FIRST <= node <= BOARD_LAST
 
-    def add_board(self, node: int, km: float = 1.0) -> Vehicle | None:
+    def add_board(self, node: int, km: float = 1.0, name: str = "") -> Vehicle | None:
         """A firmware volunteer unit joins: a parked car on a road about `km` (straight line)
         from your ★ car. Drag it or press Drive like any vehicle."""
         if not self.board_id_ok(node):
             return None
         if node in self.vehicles:
             return self.vehicles[node]
+        if name:   # the same Wokwi tab restarted (new id, same name): its old copy goes
+            for old in [x.id for x in self.vehicles.values() if x.board and x.board_name == name]:
+                self.board_gone(old, why="restarted with a new id")
         if sum(1 for x in self.vehicles.values() if x.board) >= MAX_BOARDS:
             return None
         me = self._user_car()
         pos = self._road_point_at_distance(me.lat, me.lon, km) if me else Pos(next(iter(self.net.routes)), 0.5)
-        v = self.add_vehicle(node, f"Volunteer unit {node:08X}", "car", pos, 1, 0.0)   # the id on its screen
-        v.board, v.held, v.board_km = True, True, km
+        label = f"{name} ({node:08X})" if name else f"Volunteer unit {node:08X}"     # the id on its screen
+        v = self.add_vehicle(node, label, "car", pos, 1, 0.0)
+        v.board, v.held, v.board_km, v.board_name = True, True, km, name
         v.board_anchor = (me.lat, me.lon) if me else None
         self._update_vehicle_geo()
         self._feed("volunteer", f"{v.name} (real ESP32 firmware) joined {distance_km(me.lat, me.lon, v.lat, v.lon):.1f} km "
@@ -972,13 +980,14 @@ class World:
         self._feed("volunteer", f"{v.name} was reset and parks {v.board_km:g} km from your car")
         return True
 
-    def board_gone(self, node: int):
+    def board_gone(self, node: int, why: str = "its Wokwi simulation stopped"):
         v = self.vehicles.get(node)
         if v is not None and v.board:
             del self.vehicles[node]
             for k in [k for k in self.popups if k[0] == node]:
                 del self.popups[k]
-            self._feed("volunteer", f"{v.name} left (its Wokwi simulation stopped)")
+            self.board_seen.pop(node, None)
+            self._feed("volunteer", f"{v.name} left ({why})")
 
     def board_position(self, node: int, lat: float, lon: float):
         """A real unit with its own GPS (not Wokwi) reports where it is."""
@@ -1017,8 +1026,12 @@ class World:
                 v.state, v.path, v.held = "responding", segs, False
                 v.speed_kmh = max(v.speed_kmh, 35.0)
                 self._feed("volunteer", f"{v.name} ACCEPTED on its button: driving {km:.1f} km to the crash")
-            if s is not None and (node, s.id) in self.popups:
-                self.popups[(node, s.id)].state = "accepted"
+            if s is not None:
+                p = self.popups.get((node, s.id))
+                if p is None:          # accepted a crash it heard only through a relay the map skipped
+                    p = self.popups[(node, s.id)] = Popup(node, s.id, round(distance_km(v.lat, v.lon, s.lat, s.lon), 2),
+                                                          bearing_deg(v.lat, v.lon, s.lat, s.lon), self.t)
+                p.state = "accepted"
         if hops > 0 and dev != node:          # the unit relayed what it heard
             key = (ptype, dev, msg, raw[11] if ptype is PacketType.ACK else 0)
             first = key not in v.relayed
@@ -1218,6 +1231,13 @@ class World:
             return round(max(0.0, amb.total_km - amb.done_km) / AMBULANCE_KMH * 60, 1)
         return 0.0
 
+    def _popup_km(self, p: Popup) -> float:
+        """How far the helper is from the crash now (it shrinks while an accepted helper drives there)."""
+        v, s = self.vehicles.get(p.vehicle_id), self.sessions.get(p.session_id)
+        if v is None or s is None or p.state != "accepted":
+            return p.distance_km
+        return round(distance_km(v.lat, v.lon, s.lat, s.lon), 2)
+
     def _carry_state(self, p: Popup) -> dict:
         v, s = self.vehicles[p.vehicle_id], self.sessions[p.session_id]
         pk = v.carry.get((s.device, s.msg_id), [])
@@ -1266,7 +1286,8 @@ class World:
             "popups": [{"vehicle_id": p.vehicle_id, "session_id": p.session_id, "state": p.state,
                         "vehicle": self.vehicles[p.vehicle_id].name if p.vehicle_id in self.vehicles else "?",
                         "crash_vehicle": self.vehicles[self.sessions[p.session_id].vehicle_id].name,
-                        "distance_km": p.distance_km, "bearing": round(p.bearing), "compass": compass(p.bearing),
+                        "distance_km": self._popup_km(p), "bearing": round(p.bearing), "compass": compass(p.bearing),
+                        "vehicle_state": self.vehicles[p.vehicle_id].state if p.vehicle_id in self.vehicles else "?",
                         "flags": flag_names(self.sessions[p.session_id].flags), "hops": p.hops,
                         "board": bool(getattr(self.vehicles.get(p.vehicle_id), "board", False)),
                         **self._carry_state(p)}

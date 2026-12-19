@@ -130,7 +130,7 @@ class MqttBridge:
             fix = world.hardware_gps()
             if fix:
                 self.client.publish(f"resqbox/v1/{room}/down", "gps %.6f %.6f %.1f" % fix)
-        for (room, node), (seen, km) in list(self.nodes.items()):
+        for (room, node), (seen, km, name) in list(self.nodes.items()):
             world = self.rooms.get(room)
             if now - seen > self.NODE_TIMEOUT_S:
                 del self.nodes[(room, node)]
@@ -141,7 +141,7 @@ class MqttBridge:
                 continue
             self._wire(world, room)
             if node not in world.vehicles:         # map was reset: the unit is still on, put it back
-                world.add_board(node, km)
+                world.add_board(node, km, name)
             fix = world.board_gps(node)
             if fix:
                 self.client.publish(self._node_down(room, node), "gps %.6f %.6f %.1f %d %.1f %d" % fix)
@@ -173,16 +173,29 @@ class MqttBridge:
             return
         down = self._node_down(room, node)
         if text.startswith("vhello"):
+            f = text.split(None, 2)                  # vhello <km> [name, e.g. "Volunteer 1"]
             try:
-                km = max(0.1, min(float(text.split()[1]), 30.0)) if len(text.split()) > 1 else 1.0
+                km = max(0.1, min(float(f[1]), 30.0)) if len(f) > 1 else 1.0
             except ValueError:
                 km = 1.0
-            self.nodes[(room, node)] = [time.monotonic(), km]
+            name = re.sub(r"[^\w .\-]", "", f[2])[:24].strip() if len(f) > 2 else ""
+            self.nodes[(room, node)] = [time.monotonic(), km, name]
+            # A Wokwi tab that restarts gets a new id: drop its old copy. Same name = same tab; with no
+            # name, an old unit with the same start distance that has gone quiet is taken to be it.
+            from .engine import BOARD_ASLEEP_S
+            now = time.monotonic()
+            ghosts = [k for k, v in self.nodes.items() if k[0] == room and k[1] != node and v[2] == name
+                      and (name or (abs(v[1] - km) < 1e-6 and now - v[0] > BOARD_ASLEEP_S))]
+            for key in ghosts:
+                del self.nodes[key]
+                w = self.rooms.get(room)
+                if w is not None:
+                    w.board_gone(key[1], why="its Wokwi tab restarted with a new id")
             self.client.publish(down, f"time {int(time.time())}")
             world = self.rooms.get(room)
             if world is not None:
                 self._wire(world, room)
-                world.add_board(node, km)
+                world.add_board(node, km, name)
                 world.board_seen[node] = time.time()
             return
         if (room, node) not in self.nodes:
@@ -194,7 +207,7 @@ class MqttBridge:
             return
         if node not in world.vehicles:          # map was reset: put the unit back at once
             self._wire(world, room)
-            world.add_board(node, self.nodes[(room, node)][1])
+            world.add_board(node, self.nodes[(room, node)][1], self.nodes[(room, node)][2])
         if node not in world.vehicles:
             return
         world.board_seen[node] = time.time()
