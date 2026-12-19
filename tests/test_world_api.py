@@ -449,7 +449,6 @@ def test_mqtt_bridge_volunteer_unit_messages():
 def test_units_stay_near_your_car_so_a_crash_is_heard_and_shown_on_the_map():
     """VIRO's run: units joined, then the ★ car was moved/driven far away and crashed. The units must
     still hear it by themselves (beep on the board), the map shows it, and only the board's ACCEPT answers."""
-    import pytest
     w, T, pushed, to = _air_world()
     for vid in [v for v in w.vehicles if v != USER]:
         del w.vehicles[vid]
@@ -473,10 +472,12 @@ def test_units_stay_near_your_car_so_a_crash_is_heard_and_shown_on_the_map():
     snap = w.snapshot()
     pop = [p for p in snap["popups"] if p["vehicle_id"] == near]
     assert pop and pop[0]["board"] and pop[0]["state"] == "pending"   # shown on the map
-    with pytest.raises(ValueError):
-        w.answer_popup(near, pop[0]["session_id"], True)              # not from the web page
     _run(w, T, 60)
-    assert w.popups[(near, pop[0]["session_id"])].state == "pending"  # waits for the board's button
+    assert w.popups[(near, pop[0]["session_id"])].state == "pending"  # waits: no time-out for a real unit
+    w.answer_popup(near, pop[0]["session_id"], True)                  # Accept on the map ...
+    s = w.sessions[pop[0]["session_id"]]
+    assert f"accept {s.device:08X} {s.msg_id}" in to[near]            # ... is sent to the board, which signs it
+    assert u.state == "driving"                                       # the car goes once the board's Accept is on the air
     # a unit you dragged stays where you put it
     w.move_vehicle(near, *r1.point_at(r1.length * 0.1))
     spot = (u.lat, u.lon)
@@ -506,4 +507,54 @@ def test_mqtt_bridge_reset_buttons():
     assert w.sessions
     b._handle("wokwi", "reset")                                       # RESET on the box = map Reset
     assert not w.sessions and node in w.vehicles and w.vehicles[node].board
+    loop.close()
+
+
+def test_board_relay_and_map_accept_show_on_both():
+    """Board -> board relay is on the map (feed + 'relaying'); a map Accept goes to the board, whose
+    signed Accept then drives its car; the bridge passes the map Accept down and keeps quiet units."""
+    import asyncio
+    from resqbox.protocol import Ack, AckStatus, demo_key
+    from resqbox.world.engine import HW_DEVICES, World
+    from resqbox.world.mqtt_bridge import MqttBridge
+    w, T, pushed, to = _air_world()
+    for vid in [v for v in w.vehicles if v != USER]:
+        del w.vehicles[vid]
+    w.lora_loss = 0.0
+    a_id, b_id = 0x5E000031, 0x5E000032
+    w.add_board(a_id, 1.0)
+    w.add_board(b_id, 2.0)
+    car = w.vehicles[USER]
+    alert = _box_alert(w, T, car.lat, car.lon, msg=31)
+    w.hardware_uplink(alert, via="MQTT", lora=False)
+    w.hardware_air_tx(alert, 0)
+    _run(w, T, 2)
+    assert w.board_tx(a_id, alert, 1)                                 # unit A relays (hop 1)
+    _run(w, T, 2)
+    assert any("relayed the crash alert" in f[2] and "5E000031" in f[2] for f in w.feed)
+    sid = next(x.id for x in w.sessions.values() if x.hardware)
+    snap = {p["vehicle_id"]: p for p in w.snapshot()["popups"]}
+    assert snap[a_id]["relaying"] and snap[a_id]["board"]
+    w.answer_popup(b_id, sid, True)                                   # Accept on the map for unit B
+    s = w.sessions[sid]
+    assert to[b_id][-1] == f"accept {s.device:08X} {s.msg_id}"
+    acc = Ack(b_id, s.msg_id, int(T[0]), AckStatus.VOLUNTEER_ACCEPTED, 0, responder_id=s.device).encode(demo_key(b_id))
+    w.board_tx(b_id, acc, 0)                                          # the board signs and sends it
+    assert w.vehicles[b_id].state == "responding"
+    w.answer_popup(a_id, sid, False)
+    assert to[a_id][-1] == f"decline {s.device:08X} {s.msg_id}"
+    # bridge: a unit silent for 2 minutes (background tab) stays on the map, shown as quiet
+    rooms = {}
+    loop = asyncio.new_event_loop()
+    br = MqttBridge(lambda r: rooms.setdefault(r, World(seed=1)), loop, host="127.0.0.1", port=1, rooms=rooms)
+    br.client.publish = lambda topic, payload: None
+    wb = br.get_world("wokwi")
+    br._handle_node("wokwi", 0x5E000033, "vhello 1.0")
+    br.nodes[("wokwi", 0x5E000033)][0] -= 120
+    wb.board_seen[0x5E000033] -= 120
+    br.push_gps()
+    v = next(x for x in wb.snapshot()["vehicles"] if x["id"] == 0x5E000033)
+    assert v["asleep"]
+    br._safe(br._handle, "wokwi", None)                               # a bad message: logged, not fatal
+    assert br.errors
     loop.close()

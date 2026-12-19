@@ -76,6 +76,12 @@ public:
     }
     bool pop_ack(RqFrame &f) { return ackq && xQueueReceive(ackq, &f, 0) == pdTRUE; }
     bool pop_air(RqAirFrame &f) { return airq && xQueueReceive(airq, &f, 0) == pdTRUE; }
+    // Volunteer unit: Accept / Decline pressed on the live map for a crash (1 = accept, 2 = decline).
+    bool pop_cmd(int &what, uint32_t &dev, uint16_t &msg) {
+        if (!cmd) return false;
+        what = cmd; dev = cmd_dev; msg = cmd_msg; cmd = 0;
+        return true;
+    }
 
     // GPS from the live map (simulator). For a volunteer unit also: has mobile network, LoRa range, hops.
     bool map_gps(double &la, double &lo, double &v) {
@@ -108,6 +114,7 @@ private:
     char up[64], down[64];
     volatile uint32_t srv_time = 0, srv_time_ms = 0;
     volatile bool mqtt_ok = false;
+    volatile int cmd = 0; volatile uint32_t cmd_dev = 0; volatile uint16_t cmd_msg = 0;
     volatile double gps_lat = 0, gps_lon = 0, gps_kmh = 0;
     volatile bool gps_fresh = false;
     int connects = 0;
@@ -144,6 +151,12 @@ private:
             if (n >= 3) {
                 me->gps_lat = la; me->gps_lon = lo; me->gps_kmh = v; me->gps_fresh = true;
                 if (n >= 6) { me->map_net = net != 0; me->map_range_km = (float)range; me->map_max_hops = hops; }
+            }
+        } else if (!strncmp(msg, "accept ", 7) || !strncmp(msg, "decline ", 8)) {   // pressed on the live map
+            bool acc = msg[0] == 'a';
+            unsigned long d = 0; unsigned m = 0;
+            if (sscanf(msg + (acc ? 7 : 8), "%lx %u", &d, &m) == 2) {
+                me->cmd_dev = (uint32_t)d; me->cmd_msg = (uint16_t)m; me->cmd = acc ? 1 : 2;
             }
         } else if (!strcmp(msg, "who")) {
             me->who = true;
