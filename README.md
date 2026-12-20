@@ -18,6 +18,9 @@
 
 [Live demo](https://resqbox-yt5s.onrender.com/?room=wokwi) ·
 [Black box in Wokwi](https://wokwi.com/projects/483570152733972481) ·
+[🎬 Demo video](docs/submission/resQbox-demo-video.mp4) ·
+[📑 Pitch deck](docs/submission/resQbox-pitch-deck.pdf) ·
+[📝 Idea description](docs/submission/resQbox-idea-description.pdf) ·
 [The problem](#-the-problem) ·
 [How it works](#-how-resqbox-works) ·
 [Architecture](#-architecture) ·
@@ -25,7 +28,8 @@
 [Run it locally](#-run-it-on-your-computer) ·
 [Wokwi black box](#-the-black-box-in-the-wokwi-simulator) ·
 [Hardware](#-building-the-hardware) ·
-[Results](#-results-so-far)
+[Results](#-results-so-far) ·
+[Team](#-team-favela)
 
 <img src="docs/images/sim-real-roads.png" alt="resQbox simulation: a crash inside a no-network zone on the Kolli Hills ghat road, with volunteer vehicles receiving the alert over LoRa" width="900">
 
@@ -46,6 +50,10 @@
 | **Place** | Roads with no mobile coverage. Demo: Kolli Hills ghat road, Namakkal, Tamil Nadu |
 | **The idea** | An in-vehicle black box that detects a crash by itself and sends an alert over **LoRa radio** (to nearby vehicles) and over the **mobile network when there is signal, otherwise satellite** (to a ground station that hands off to **112 / 108 / 1033**), resending until help confirms |
 | **What's here now** | A complete software prototype (detection logic, packet format in Python + C, simulated LoRa and satellite links, a real ground station, an interactive map simulation, deployed live) and the **real ESP32 firmware** for the crash box and the volunteer unit, running together in the Wokwi simulator on one shared LoRa "air" with the live map |
+| **Demo video** | [docs/submission/resQbox-demo-video.mp4](docs/submission/resQbox-demo-video.mp4) (1:55; every scene runs from this repo, [see how](docs/submission/README.md#everything-in-the-video-runs-from-this-repository)) |
+| **Pitch deck** | [PDF](docs/submission/resQbox-pitch-deck.pdf) · [PPTX](docs/submission/resQbox-pitch-deck.pptx) (10 slides) |
+| **Idea description** | [PDF](docs/submission/resQbox-idea-description.pdf) · [DOCX](docs/submission/resQbox-idea-description.docx) |
+| **Hardware files** | [hardware/](hardware/README.md): BOM, wiring, Wokwi design files, firmware, pin map |
 | **Next** | Real hardware: ESP32 WROOM-32 + SX1278 Ra-02 (433 MHz) boards, a phone hotspot as the uplink, a 3D-printed case (parts list and wiring below) |
 
 ---
@@ -188,10 +196,13 @@ resQbox/
 │   └── test/                        C tests: packets vs Python vectors, detector vs Python
 ├── scripts/                 Detection report, loss experiment, fake-alert test, test vectors
 ├── tests/                   155 pytest tests
+├── hardware/                BOM (bom.csv), wiring and design-file index, concept renders
+├── docs/submission/         Idea description, pitch deck, demo video (hackathon submission)
 ├── docs/images/             Screenshots and diagrams
 ├── docs/diagrams/           Source of the diagrams (HTML)
 ├── render.yaml · Procfile   One-click deploy to Render
-└── requirements.txt
+├── requirements.txt
+└── LICENSE                  MIT (third-party parts keep their own licences)
 ```
 
 > **Honest labelling.** The ground station, dashboard, detection logic and packet code are real and run as they would in deployment. The ESP32 firmware for the crash box and the volunteer unit is real too: it runs unchanged in the Wokwi simulator and compiles for the real boards, but has not yet run on physical hardware. **Simulated:** the satellite link, the LoRa radio channel, the sensor data, vehicle movement and the 112 / 108 / 1033 hand-off (a mock endpoint that logs a JSON payload). Ambulance bases and hospitals on the map are mock positions. No real control room is ever contacted.
@@ -401,6 +412,8 @@ Everything is checked by tests: the units, the crash box and the map's cars hear
 
 ## 🔧 Building the hardware
 
+> 📁 All hardware files in one place: **[hardware/](hardware/README.md)** (parts list as [`bom.csv`](hardware/bom.csv), wiring, Wokwi design files, firmware, pin map). **Build photos:** the physical boards are not assembled yet, so there are none yet; the device pictures in the deck are labelled concept renders.
+
 The software was built first so the hardware build only has to swap the simulated parts for real ones. The detection code and packet format are written to move to the ESP32 unchanged (the C packet code is already tested byte for byte against Python).
 
 ### Prototype parts list (about ₹4,500 – 5,500 for 1 box + 2 volunteer units)
@@ -516,6 +529,19 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 - Volunteer units can't verify an alert's tag (only the station holds the keys), so a forged LoRa alert could light up a driver's screen. Public-key signatures would fix this at the cost of bigger packets.
 - Demo device keys are derived from the device ID for convenience; real units need a random key provisioned at the factory.
 - Ambulance ETAs use mock bases and simple distance-based estimates.
+- The physical hardware has **not been built yet**; LoRa range, battery life and crash survival are untested.
+
+### Where it can fail: night, rain and rural roads
+
+None of these has been field-tested yet. This is what we expect, and what the phase 5 tests will measure.
+
+| Condition | What we expect | Risk and what we do about it |
+|---|---|---|
+| 🌙 **Night** | Detection, LoRa and satellite do not depend on light, so the box itself works the same. | Fewer vehicles on the road at night means **fewer volunteers in LoRa range**; the alert then depends on the satellite link. Volunteers driving to a crash at night on a ghat road is risky, so Accept is optional and the official ambulance is always sent. |
+| 🌧️ **Rain** | 433 MHz LoRa loses very little to rain. | Satellite links can weaken in heavy rain (worse in higher-frequency bands), adding delay; the box keeps resending until confirmed. Wet foliage on forest roads can shorten LoRa range. Water entering the case is a risk for the real build (sealed case planned). |
+| 🛣️ **Rural and hill roads** | This is the target setting. | **Deep valleys, cliffs and dense forest can block the sky** and shorten LoRa range (we model 2 km in hills vs 10 km in open ground). On a quiet road with no fitted vehicle nearby and the sky blocked, **nothing gets out** until a vehicle comes within range. Early on, few vehicles are fitted, so the LoRa network is thin; the pilot starts with buses that run the road daily. |
+| 🏍️ **Two-wheelers** | Falls are detected in simulation (20 / 20). | A rider thrown clear of the bike leaves the box behind; the alert still comes from the bike's location. |
+| 🔩 **Low-energy crashes** | A parked car hit below 12 g is not detected. | Manual SOS button; thresholds to be tuned with real crash data. |
 
 ---
 
@@ -556,7 +582,15 @@ Resending until confirmed means even at **50% loss every alert got through**; lo
 
 ## 📚 Credits and sources
 
-**Software:** FastAPI, Uvicorn, Starlette, Pydantic, HTTPX, SQLite, pytest, Leaflet 1.9.4 (BSD-2, vendored), OpenStreetMap tiles and data (© OpenStreetMap contributors, ODbL), OSRM public demo router (road geometry), OpenSSL (C test only). LoRa time-on-air from Semtech AN1200.13. Built with help from Claude (Anthropic).
+**Software:** FastAPI, Uvicorn, Starlette, Pydantic, HTTPX, websockets, paho-mqtt (Eclipse), SQLite, pytest, Leaflet 1.9.4 (BSD-2, vendored), OpenStreetMap tiles and data (© OpenStreetMap contributors, ODbL), OSRM public demo router (road geometry), OpenSSL (C test only). LoRa time-on-air from Semtech AN1200.13. Built with help from Claude (Anthropic).
+
+**Firmware and simulation:** Arduino-ESP32 core (Espressif), RadioLib (Jan Gromeš), TinyGPSPlus (Mikal Hart), Adafruit SSD1306, Adafruit GFX and Adafruit BusIO, PubSubClient (Nick O'Leary), mbedTLS (HMAC-SHA256, in the ESP32 SDK), PlatformIO, the Wokwi ESP32 simulator, and the public HiveMQ MQTT broker (broker.hivemq.com) as the link between Wokwi and the map. The live demo is hosted on Render (free plan).
+
+**Media:** demo video voice-over by Kokoro TTS (kokoro-onnx), edited with FFmpeg; pitch deck built with PptxGenJS; icons are emoji (Noto Color Emoji). Wokwi screen recordings are our own.
+
+**Data:** all sensor traces and crash scenarios are synthetic, generated by `resqbox/sensors.py`; no external dataset is used. Ambulance bases and hospitals on the map are mock positions.
+
+**Licence:** our code is under the [MIT licence](LICENSE); third-party parts keep their own.
 
 **Facts used in the problem statement:** CoERS, IIT Madras (hackathon page); PIB / News on AIR (14 Sep 2026); Business Standard (13 Aug 2026); IHMCL ATMS material; BIRAC AIS-140 material; howtosurvive.in; TechPP / Ovantica; Gizmochina. The figures are as reported by these sources at the time of writing.
 
