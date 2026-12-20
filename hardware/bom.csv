@@ -1,0 +1,18 @@
+unit,part,qty,purpose,approx_cost_inr,source
+crash box,ESP32 WROOM-32 DevKit (30-pin),1,Brain; Wi-Fi to phone hotspot,429,local electronics shop (Dec 2026)
+crash box,SX1278 Ra-02 LoRa module 433 MHz,1,LoRa radio,499,local electronics shop (Dec 2026)
+crash box,433 MHz LoRa antenna (SMA or spring),1,Range,,online
+crash box,MPU6050 accelerometer + gyroscope (set to +/-16 g),1,Impact and rollover,249,local electronics shop (Dec 2026)
+crash box,NEO-6M GPS module,1,Location and speed,349,local electronics shop (Dec 2026)
+crash box,SSD1306 0.96in OLED (I2C),1,Countdown and status screen,209,local electronics shop (Dec 2026)
+crash box,"Buzzer, 2 push buttons, red/amber/green LEDs, resistors",1 set,"Cancel window, SOS, status",100,local electronics shop (Dec 2026)
+crash box,18650 cell + holder + TP4056 charger,1,Backup power,126,local electronics shop (Dec 2026)
+crash box,"Dot board, jumper wires, berg strips",1 set,Assembly,69,local electronics shop (Dec 2026)
+crash box,3D-printed case (PETG/ABS about 120 x 80 x 40 mm),1,Enclosure,,3D print
+volunteer unit,ESP32 WROOM-32 DevKit (30-pin),1,Brain,429,local electronics shop (Dec 2026)
+volunteer unit,SX1278 Ra-02 LoRa module 433 MHz + antenna,1,LoRa radio,499,local electronics shop (Dec 2026)
+volunteer unit,SSD1306 0.96in OLED (I2C),1,Alert screen,209,local electronics shop (Dec 2026)
+volunteer unit,"Buzzer, ACCEPT button, red/blue LEDs",1 set,Alert and accept,~15,local electronics shop (Dec 2026)
+volunteer unit,USB power bank,1,Power,,already owned
+volunteer unit,NEO-6M GPS module (optional),0-1,Location,349,local electronics shop (Dec 2026)
+tests,Toy or RC car,1,Crash and rollover runs,300-600,toy shop
